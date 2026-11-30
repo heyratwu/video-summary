@@ -47,11 +47,18 @@
       padding: 0;
     }
     ol[hidden] { display: none; }
-    @media (max-width: 380px) {
-      #dependencies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
+    #dependencies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     li { min-width: 0; --bar: var(--blue); }
     strong { display: block; margin-bottom: 8px; font-size: clamp(12px, 3.7vw, 15px); line-height: 1.4; }
+    #dependencies li { display: flex; flex-direction: column; }
+    #dependencies strong { margin-bottom: 3px; }
+    .dependency-description {
+      flex: 1;
+      margin-bottom: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.4;
+    }
     .rail { height: 8px; overflow: hidden; border-radius: 4px; background: var(--tint); }
     .rail::after {
       content: "";

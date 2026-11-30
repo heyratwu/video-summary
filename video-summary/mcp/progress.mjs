@@ -19,12 +19,10 @@ const checkpoints = {
   draft: '总结已写入，正在检查交付文件。',
 };
 const dependencies = {
-  'yt-dlp': 'yt-dlp',
-  ffmpeg: 'FFmpeg',
-  ffprobe: 'ffprobe',
-  'whisper-cli': 'Whisper CLI',
-  'whisper-model': 'Whisper 模型',
-  'youtube-js': 'Deno / Node.js',
+  'yt-dlp': ['yt-dlp', '用于下载视频'],
+  ffmpeg: ['FFmpeg', '用于处理视频和截图'],
+  'whisper-cli': ['Whisper CLI', '用于将语音转换为文本'],
+  'whisper-model': ['Whisper 模型', '语音转文本使用的模型'],
 };
 const setupLabels = {
   pending: '待检查', checking: '检查中', ready: '已就绪', missing: '待安装',
@@ -42,12 +40,16 @@ const stepParts = (step) => ({
   phase: step.querySelector('.phase'),
 });
 const bars = [...videoSteps.children].map(stepParts);
-const setupBars = Object.entries(dependencies).map(([name, label]) => {
+const setupBars = Object.entries(dependencies).map(([name, [label, description]]) => {
   const step = bars[0].step.cloneNode(true);
   const bar = stepParts(step);
   bar.label.id = `dependency-${name}`;
   bar.label.textContent = label;
   bar.rail.setAttribute('aria-labelledby', bar.label.id);
+  const helper = document.createElement('span');
+  helper.className = 'dependency-description';
+  helper.textContent = description;
+  bar.label.after(helper);
   setupSteps.append(step);
   return { ...bar, name };
 });
@@ -94,7 +96,7 @@ function renderBar(bar, phase, value, label, valueText = label) {
 
 function renderSetup(status) {
   const items = status.setup?.items ?? {};
-  const ready = Object.values(items).filter((item) => item.state === 'ready').length;
+  const ready = setupBars.filter(({ name }) => items[name]?.state === 'ready').length;
   count.textContent = `已就绪 ${ready} / ${setupBars.length} 项`;
   let active;
   for (const bar of setupBars) {
