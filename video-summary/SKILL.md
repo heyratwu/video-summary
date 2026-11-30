@@ -37,7 +37,7 @@ python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress
 - `missing_for_transcription` 非空时，仍可先下载视频并获取源字幕。只有需要本地转写且用户要求补装时，才用新面板执行 `check --install transcription`，同样传入任务目录和新的 `progress_id`。
 - 没有进度面板时，直接运行 `check`，补装时仍使用相应的 `--install`，从终端查看逐项进度。
 
-脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。新下载的视频保存为 `<job>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
+脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。新下载的视频保存为 `<job>/视频总结/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
 
 ## 2. 用字幕定位要点，逐张核对截图
 
@@ -57,7 +57,7 @@ python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress
 
 在正文注明字幕来源。`platform_manual` 对应平台人工字幕，`platform_automatic` 对应平台自动字幕，`whisper_local` 对应本地 Whisper。若没有可用截图，正文简要写明原因。若完全没有可用字幕，说明处理停在何处，并提供已下载的视频路径（如有）。
 
-交付前检查 `summary.md` 中的图片相对路径均可打开，`images/` 仅包含已采用的图，`subtitles.srt` 可读取。核对通过且有 `progress_id` 时更新面板，然后向用户提供可移动的 `result/` 目录以及 `video` 字段指向的本地视频链接。音频和候选截图留在 `.work/`，便于续跑。
+交付前检查 `summary.md` 中的图片相对路径均可打开，`images/` 仅包含已采用的图，`subtitles.srt` 可读取。核对通过且有 `progress_id` 时更新面板，然后向用户提供可移动的 `视频总结/` 目录（包含 `summary.md`、`subtitles.srt`、`images/` 和下载的视频文件）以及 `video` 字段指向的本地视频链接。音频和候选截图留在 `.work/`，便于续跑。
 
 ```sh
 python3 -B "<skill>/scripts/video_summary.py" finish-progress --job-dir "<job>" --progress-id "<progress_id>" --outcome complete

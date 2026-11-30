@@ -328,7 +328,7 @@ class Progress:
                 return self.save({**current, "checkpoint": checkpoint, "percent": percent,
                                   "basis": "milestones"})
             if outcome == "complete":
-                result = self.job / "result"
+                result = self.job / "视频总结"
                 if any(not file.is_file() or not file.stat().st_size
                        for file in (result / "summary.md", result / "subtitles.srt")):
                     raise SkillError("Finish and verify summary.md and subtitles.srt first.")
@@ -461,7 +461,7 @@ def inspect_video(url, yt):
     return info
 
 
-def download_video(info, metadata, job, yt, tools, progress=None):
+def download_video(info, metadata, result_dir, yt, tools, progress=None):
     transfer_args = []
     progress_line = None
     if progress:
@@ -477,11 +477,11 @@ def download_video(info, metadata, job, yt, tools, progress=None):
         "--load-info-json", str(metadata), "--force-overwrites", "--no-simulate",
         "--print", "after_move:filepath", "--format", format_selector(info),
         "--format-sort-force", "--format-sort", "vext:mp4,lang,aext:m4a",
-        "--merge-output-format", "mp4/mkv", "--output", str(job / "video.%(ext)s"),
+        "--merge-output-format", "mp4/mkv", "--output", str(result_dir / "video.%(ext)s"),
     ] + transfer_args, "Video download", progress_line)
     paths = result.stdout.strip().splitlines()
     video = Path(paths[-1]).resolve() if paths else None
-    if not video or video.parent != job or not video.is_file():
+    if not video or video.parent != result_dir or not video.is_file():
         raise SkillError("yt-dlp did not report a downloaded media file.")
 
     if progress:
@@ -605,7 +605,7 @@ def prepare_locked(url, work, result_dir, status, progress=None):
     if not state or not metadata.is_file() or not Path(state["video"]).is_file():
         info = inspect_video(url, yt)
         write_json(metadata, info)
-        state = download_video(info, metadata, work.parent, yt, tools, progress)
+        state = download_video(info, metadata, result_dir, yt, tools, progress)
         state["source_url"] = state["source_url"] or url
         write_json(state_path, state)
     else:
@@ -638,7 +638,7 @@ def prepare(url, job, progress=None):
         progress.update(1)
     work = job / ".work"
     work.mkdir(parents=True, exist_ok=True)
-    result_dir = job / "result"
+    result_dir = job / "视频总结"
     (result_dir / "images").mkdir(parents=True, exist_ok=True)
     with (work / "prepare.lock").open("a") as lock:
         try:
