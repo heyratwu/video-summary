@@ -10,6 +10,13 @@ const server = new McpServer({ name: 'video-summary-progress', version: '1.0.0' 
 const resourceUri = 'ui://video-summary/progress.html';
 const sessions = new Map();
 const progressId = z.string().regex(/^[a-f0-9]{32}$/);
+const mode = z.enum(['video', 'setup']);
+const dependencyNames = z.enum(['yt-dlp', 'ffmpeg', 'ffprobe', 'whisper-cli', 'whisper-model', 'youtube-js']);
+const dependency = z.object({
+  state: z.enum(['pending', 'checking', 'ready', 'missing', 'downloading', 'installing', 'verifying', 'failed']),
+  percent: z.number().int().min(0).max(100).nullish(),
+  basis: z.enum(['bytes', 'file']).nullish(),
+});
 const snapshot = z.object({
   stage: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
   state: z.enum(['waiting', 'running', 'complete', 'failed']),
@@ -20,6 +27,7 @@ const snapshot = z.object({
   percent: z.number().int().min(0).max(100).nullable().default(null),
   basis: z.enum(['bytes', 'estimated_bytes', 'audio', 'milestones']).nullable().default(null),
   checkpoint: z.enum(['highlights', 'visuals', 'draft']).optional(),
+  setup: z.object({ items: z.record(dependencyNames, dependency) }).optional(),
 });
 const waiting = { stage: 0, state: 'waiting', detail: null, percent: null, basis: null };
 
@@ -44,17 +52,18 @@ registerAppResource(server, 'video-summary-progress', resourceUri, {
 
 registerAppTool(server, 'open_video_summary_progress', {
   title: '显示视频总结进度',
-  description: 'Open the live progress panel before running the video-summary skill in a local job directory. Pass the returned progress_id to the prepare command and the finish-progress command. This tool only opens the panel and does not start the download.',
-  inputSchema: { job_dir: z.string().refine(isAbsolute, 'Use an absolute job directory path.') },
-  outputSchema: { progress_id: progressId },
+  description: 'Open the live progress panel for a video summary (prepare and finish-progress), or for a dependency check or installation (check with --job-dir and --progress-id). Use mode setup for check. This tool only opens the panel.',
+  inputSchema: { job_dir: z.string().refine(isAbsolute, 'Use an absolute job directory path.'),
+    mode: mode.optional() },
+  outputSchema: { progress_id: progressId, mode },
   annotations: { readOnlyHint: true, openWorldHint: false },
   _meta: { ui: { resourceUri, visibility: ['model'] } },
-}, async ({ job_dir }) => {
+}, async ({ job_dir, mode = 'video' }) => {
   const id = randomBytes(16).toString('hex');
   sessions.set(id, join(job_dir, '.work', `progress-${id}`, 'state.json'));
   return {
     content: [{ type: 'text', text: `progress_id: ${id}` }],
-    structuredContent: { progress_id: id },
+    structuredContent: { progress_id: id, mode },
   };
 });
 

@@ -2,16 +2,21 @@
 """Check dependencies, prepare a video and its SRT, or extract a candidate frame."""
 
 import argparse
+import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
 import platform
+import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -22,12 +27,20 @@ from subtitles import (TIMECODE, caption_candidates, inspect_srt, inspect_srt_te
 
 MODEL_NAME = "ggml-large-v3-turbo-q5_0.bin"
 MODEL_SIZE = 574_041_195
+MODEL_SHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+MODEL_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{MODEL_NAME}"
 DEFAULT_MODEL = Path.home() / "Library" / "Caches" / "video-summary" / MODEL_NAME
 SETUP = Path(__file__).resolve().parents[1] / "references" / "setup-macos.md"
 ENV = dict(os.environ)
 ENV["PATH"] = os.pathsep.join(filter(None, (
     os.environ.get("PATH"), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin"),
 )))
+
+
+MEDIA_TOOLS = {"yt-dlp": "--version", "ffmpeg": "-version", "ffprobe": "-version",
+               "whisper-cli": "--help"}
+REQUIRED_TOOLS = ("yt-dlp", "ffmpeg", "ffprobe")
+DEPENDENCIES = (*MEDIA_TOOLS, "whisper-model", "youtube-js")
 
 
 class SkillError(Exception):
@@ -53,32 +66,45 @@ def model_is_ready(path):
         return False
 
 
-def dependency_status():
-    tools = {}
-    tool_errors = {}
-    for name, version_flag in (("yt-dlp", "--version"), ("ffmpeg", "-version"),
-                               ("ffprobe", "-version"), ("whisper-cli", "--help")):
-        path = executable(name)
-        if path:
-            try:
-                run([path, version_flag], f"{name} check")
-            except (SkillError, OSError) as error:
-                tool_errors[name] = str(error)
-                path = None
-        tools[name] = path
-    required = [name for name in ("yt-dlp", "ffmpeg", "ffprobe") if not tools[name]]
+def check_tool(name):
+    path = executable(name)
+    if path:
+        run([path, MEDIA_TOOLS[name]], f"{name} check")
+    return path
+
+
+def dependency_status(report=None):
+    tools, tool_errors = {}, {}
+    for name in MEDIA_TOOLS:
+        if report:
+            report((name,), "checking")
+        try:
+            tools[name] = check_tool(name)
+        except (SkillError, OSError) as error:
+            tool_errors[name] = str(error)
+            tools[name] = None
+        if report:
+            report((name,), "ready" if tools[name] else "missing")
     model = model_path()
+    if report:
+        report(("whisper-model",), "checking")
     ready = model_is_ready(model)
+    if report:
+        report(("whisper-model",), "ready" if ready else "missing")
+        report(("youtube-js",), "checking")
+    js_runtime = executable("deno") or executable("node")
+    if report:
+        report(("youtube-js",), "ready" if js_runtime else "missing")
     return {
         "platform": platform.system(),
         "tools": tools,
         "tool_errors": tool_errors,
-        "missing_required": required,
+        "missing_required": [name for name in REQUIRED_TOOLS if not tools[name]],
         "missing_for_transcription": [name for name, available in (
             ("whisper-cli", tools["whisper-cli"]), ("whisper-model", ready),
         ) if not available],
         "whisper_model": str(model),
-        "youtube_js_runtime": executable("deno") or executable("node"),
+        "youtube_js_runtime": js_runtime,
         "setup_guide": str(SETUP),
     }
 
@@ -105,6 +131,130 @@ def run(args, stage, progress_line=None, *, stream="stdout"):
         detail = (result.stderr.strip() or result.stdout.strip())[-2200:]
         raise SkillError(f"{stage} failed ({result.returncode}): {detail}")
     return result
+
+
+DOWNLOAD_PERCENT = re.compile(r"^[#\s]*(\d{1,3}(?:\.\d+)?)%\s*$")
+TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+BREW_DOWNLOAD_SIZE = re.compile(r"\bDownloading\s+([\d.]+)\s*(B|KB|MB|GB)/\s*([\d.]+)\s*(B|KB|MB|GB)\b")
+BYTE_UNITS = {"B": 1, "KB": 1_000, "MB": 1_000_000, "GB": 1_000_000_000}
+
+
+def install_formula(formula, names, report):
+    report(names, "installing")
+    brew = executable("brew")
+    if not brew:
+        raise SkillError(f"Homebrew is required to install {formula}. See {SETUP}.")
+
+    env = {**ENV, "HOMEBREW_NO_COLOR": "1", "HOMEBREW_NO_AUTO_UPDATE": "1",
+           "NONINTERACTIVE": "1", "LC_ALL": "C", "TERM": "xterm", "COLUMNS": "160"}
+    package_line = re.compile(rf"\b(?:Bottle|Formula) {re.escape(formula)} \(")
+    recent = deque(maxlen=20)
+    master, slave = pty.openpty()
+    # Homebrew emits live byte counts only when its output is a terminal.
+    with os.fdopen(master, encoding="utf-8", errors="replace") as output, os.fdopen(slave, "wb") as terminal:
+        with subprocess.Popen([brew, "install", "--formula", formula], env=env, stdin=subprocess.DEVNULL,
+                              stdout=terminal, stderr=terminal, start_new_session=True) as child:
+            terminal.close()
+            try:
+                while True:
+                    try:
+                        line = output.readline()
+                    except OSError as error:
+                        if error.errno == errno.EIO:  # PTY closed by the child.
+                            break
+                        raise
+                    if not line:
+                        break
+                    line = TERMINAL_ESCAPE.sub("", line)
+                    if not line.strip():
+                        continue
+                    if package_line.search(line):
+                        sizes = BREW_DOWNLOAD_SIZE.search(line)
+                        if sizes:
+                            received, received_unit, total, total_unit = sizes.groups()
+                            downloaded = float(received) * BYTE_UNITS[received_unit]
+                            expected = float(total) * BYTE_UNITS[total_unit]
+                            if expected > 0:
+                                report(names, "downloading", min(100, int(100 * downloaded / expected)), "file")
+                        continue
+                    match = DOWNLOAD_PERCENT.fullmatch(line)
+                    if match:
+                        report(names, "downloading", min(100, int(float(match[1]))), "file")
+                        continue
+                    recent.append(line)
+                    if re.match(r"^==>\s+(?:Fetching|Downloading)\b", line):
+                        report(names, "downloading")
+                    elif re.match(r"^==>\s+(?:Installing|Pouring|Building)\b", line):
+                        report(names, "installing")
+            except BaseException:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                raise
+            code = child.wait()
+    if code:
+        raise SkillError(f"Homebrew install {formula} failed ({code}): {''.join(recent).strip()[-2200:]}")
+
+
+def install_model(report):
+    names = ("whisper-model",)
+    report(names, "downloading")
+    destination = model_path()
+    if destination.resolve() != DEFAULT_MODEL.resolve():
+        raise SkillError(f"Invalid model at VIDEO_SUMMARY_WHISPER_MODEL={destination}. See {SETUP}.")
+    curl = executable("curl")
+    if not curl:
+        raise SkillError(f"Missing curl. See {SETUP}.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if model_is_ready(destination):
+            return
+        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=f".{MODEL_NAME}.",
+                                         suffix=".part", delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            def download_line(line):
+                match = DOWNLOAD_PERCENT.fullmatch(line)
+                if match:
+                    report(names, "downloading", min(100, int(float(match[1]))), "bytes")
+                return bool(match)
+
+            run([curl, "-q", "--fail", "--location", "--retry", "2", "--connect-timeout", "25",
+                 "--progress-bar", "--output", str(temporary), MODEL_URL],
+                "Whisper model download", download_line, stream="stderr")
+            report(names, "verifying")
+            digest = hashlib.sha256()
+            with temporary.open("rb") as model:
+                for chunk in iter(lambda: model.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != MODEL_SHA256 or not model_is_ready(temporary):
+                raise SkillError("The downloaded Whisper model failed integrity verification.")
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def install_dependencies(status, group, report):
+    missing = status["missing_required" if group == "required" else "missing_for_transcription"]
+    packages = (("yt-dlp", ("yt-dlp",)), ("ffmpeg", ("ffmpeg", "ffprobe"))) if group == "required" else (
+        ("whisper.cpp", ("whisper-cli",)), (None, ("whisper-model",)),
+    )
+    for formula, tools in packages:
+        names = tuple(name for name in tools if name in missing)
+        if not names:
+            continue
+        if formula:
+            install_formula(formula, names, report)
+            report(names, "verifying")
+            for name in names:
+                if not check_tool(name):
+                    raise SkillError(f"{name} is still unavailable after installation. See {SETUP}.")
+                report((name,), "ready")
+        else:
+            install_model(report)
+            report(names, "ready")
 
 
 def atomic_write(path, data):
@@ -184,6 +334,37 @@ class Progress:
                     raise SkillError("Finish and verify summary.md and subtitles.srt first.")
                 current["percent"] = 100
             return self.save({**current, "state": outcome})
+
+
+class DependencyProgress:
+    def __init__(self, progress):
+        self.progress = progress
+        self.items = {name: {"state": "pending"} for name in DEPENDENCIES}
+        self.save("running")
+
+    def save(self, state):
+        if self.progress:
+            self.progress.save({"stage": 0, "state": state, "detail": None,
+                                "setup": {"items": dict(self.items)}})
+
+    def report(self, names, state, percent=None, basis=None):
+        entry = {"state": state, "percent": percent, "basis": basis}
+        if all(self.items[name] == entry for name in names):
+            return
+        self.items.update(dict.fromkeys(names, entry))
+        if self.progress:
+            self.save("running")
+        else:
+            measurement = f" {percent}%" if percent is not None else ""
+            if basis == "file":
+                measurement += " (current file)"
+            print(f"{', '.join(names)}: {state}{measurement}", file=sys.stderr, flush=True)
+
+    def fail(self):
+        for name, entry in self.items.items():
+            if entry["state"] in ("checking", "downloading", "installing", "verifying"):
+                self.items[name] = {**entry, "state": "failed"}
+        self.save("failed")
 
 
 class DownloadProgress:
@@ -444,9 +625,17 @@ def prepare_locked(url, work, result_dir, status, progress=None):
 
 def prepare(url, job, progress=None):
     verify_url(url)
-    status = dependency_status()
+    setup = DependencyProgress(progress) if progress else None
+    try:
+        status = dependency_status(setup.report if setup else None)
+    except (SkillError, OSError, ValueError, KeyboardInterrupt):
+        if setup:
+            setup.fail()
+        raise
     if status["missing_required"]:
         raise SkillError(f"Missing {', '.join(status['missing_required'])}. See {SETUP}.")
+    if progress:
+        progress.update(1)
     work = job / ".work"
     work.mkdir(parents=True, exist_ok=True)
     result_dir = job / "result"
@@ -507,7 +696,11 @@ def extract_frame(job, requested_ms, offset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check", help="check local tools and Whisper model readiness")
+    check = commands.add_parser("check", help="check local tools and Whisper model readiness")
+    check.add_argument("--install", choices=("required", "transcription"),
+                       help="install missing dependencies for the chosen group, then check again")
+    check.add_argument("--progress-id", type=progress_id)
+    check.add_argument("--job-dir", type=Path)
     prep = commands.add_parser("prepare", help="download one video and obtain time-coded captions")
     prep.add_argument("url")
     prep.add_argument("--progress-id", type=progress_id)
@@ -527,7 +720,25 @@ def main():
     progress = None
     try:
         if args.command == "check":
-            status = dependency_status()
+            if args.progress_id and not args.job_dir:
+                check.error("--progress-id requires --job-dir")
+            if args.progress_id:
+                requested_progress = Progress(args.job_dir.expanduser().resolve(), args.progress_id)
+                requested_progress.start()
+                progress = requested_progress
+            setup = DependencyProgress(progress) if progress or args.install else None
+            report = setup.report if setup else None
+            try:
+                status = dependency_status(report)
+                if args.install:
+                    install_dependencies(status, args.install, report)
+                    status = dependency_status(report)
+            except (SkillError, OSError, ValueError, KeyboardInterrupt):
+                if setup:
+                    setup.fail()
+                raise
+            if setup:
+                setup.save("complete")
             print(json.dumps(status, ensure_ascii=False, indent=2))
             return int(bool(status["missing_required"]))
         job = args.job_dir.expanduser().resolve()

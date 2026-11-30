@@ -46,6 +46,10 @@
       margin: 20px 0 16px;
       padding: 0;
     }
+    ol[hidden] { display: none; }
+    @media (max-width: 380px) {
+      #dependencies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
     li { min-width: 0; --bar: var(--blue); }
     strong { display: block; margin-bottom: 8px; font-size: clamp(12px, 3.7vw, 15px); line-height: 1.4; }
     .rail { height: 8px; overflow: hidden; border-radius: 4px; background: var(--tint); }
@@ -80,7 +84,7 @@
       <h1 id="progress-title">视频总结进度</h1>
       <span id="count">已完成 0 / 3 步</span>
     </header>
-    <ol role="list" aria-label="处理步骤">
+    <ol id="video-steps" role="list" aria-label="处理步骤">
       <li data-phase="pending">
         <strong id="download-label">下载视频</strong>
         <div class="rail" role="progressbar" aria-labelledby="download-label" aria-valuenow="0"></div>
@@ -97,6 +101,7 @@
         <span class="phase">待开始</span>
       </li>
     </ol>
+    <ol id="dependencies" role="list" aria-label="依赖项" hidden></ol>
     <footer>
       <p id="detail" role="status">正在连接进度面板</p>
       <p id="connection" role="status" hidden></p>

@@ -19,7 +19,7 @@ description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-suppor
 python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progress-id "<progress_id>" -- "<视频链接>"
 ```
 
-`prepare` 会检查依赖，自动记录「下载视频」和「转写字幕」的切换，字幕就绪后进入「分析总结」。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。
+`prepare` 先逐项检查依赖，必需依赖就绪后自动切换为「下载视频」「转写字幕」「分析总结」。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。
 
 有 `progress_id` 时，在实际完成各分析检查点后立即运行以下命令，将 `<检查点>` 依次替换为 `highlights`（要点已提炼，25%）、`visuals`（配图已核对或已确定这次仅交付文字，50%）、`draft`（`summary.md` 已写入，75%）。最终交付检查通过后再运行 `finish-progress`，将状态更新为「已完成」。
 
@@ -27,14 +27,15 @@ python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progre
 python3 -B "<skill>/scripts/video_summary.py" analysis-progress --job-dir "<job>" --progress-id "<progress_id>" --checkpoint "<检查点>"
 ```
 
-需要单独诊断环境时运行：
+首次配置或需要单独诊断环境时，先用 `job_dir: <job>` 和 `mode: setup` 调用 `open_video_summary_progress`，再执行：
 
 ```sh
-python3 -B "<skill>/scripts/video_summary.py" check
+python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress-id "<progress_id>"
 ```
 
-- `missing_required` 非空时，按 [macOS 环境配置](references/setup-macos.md) 提供安装指引，工具可用后再次检查。
-- `missing_for_transcription` 非空时，仍可先下载视频并获取源字幕。只有确实需要本地转写时，才提示补齐缺项。
+- `missing_required` 非空时，给出缺项及对应的 [安装指引](references/setup-macos.md#安装下载和媒体处理工具)。用户要求补装时，打开新的 `mode: setup` 面板，并在 `check` 命令后加上 `--install required`。检查、下载、安装和验证会用同一组步骤条显示。
+- `missing_for_transcription` 非空时，仍可先下载视频并获取源字幕。只有需要本地转写且用户要求补装时，才用新面板执行 `check --install transcription`，同样传入任务目录和新的 `progress_id`。
+- 没有进度面板时，直接运行 `check`，补装时仍使用相应的 `--install`，从终端查看逐项进度。
 
 脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。新下载的视频保存为 `<job>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
 
