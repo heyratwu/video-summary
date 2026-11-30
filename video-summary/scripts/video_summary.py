@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Check dependencies, prepare a video and its SRT, or extract a candidate frame."""
+
+import argparse
+import fcntl
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from fractions import Fraction
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from subtitles import (TIMECODE, caption_candidates, inspect_srt, inspect_srt_text, language_tag,
+                       repair_whisper_timing, timecode, timecode_ms)
+
+
+MODEL_NAME = "ggml-large-v3-turbo-q5_0.bin"
+MODEL_SIZE = 574_041_195
+DEFAULT_MODEL = Path.home() / "Library" / "Caches" / "video-summary" / MODEL_NAME
+SETUP = Path(__file__).resolve().parents[1] / "references" / "setup-macos.md"
+ENV = dict(os.environ)
+ENV["PATH"] = os.pathsep.join(filter(None, (
+    os.environ.get("PATH"), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin"),
+)))
+
+
+class SkillError(Exception):
+    pass
+
+
+def executable(name):
+    return shutil.which(name, path=ENV["PATH"])
+
+
+def model_path():
+    value = os.environ.get("VIDEO_SUMMARY_WHISPER_MODEL")
+    return Path(value).expanduser().resolve() if value else DEFAULT_MODEL
+
+
+def model_is_ready(path):
+    try:
+        if not path.is_file() or path.stat().st_size != MODEL_SIZE:
+            return False
+        with path.open("rb") as model:
+            return model.read(4) == b"lmgg"
+    except OSError:
+        return False
+
+
+def dependency_status():
+    tools = {}
+    tool_errors = {}
+    for name, version_flag in (("yt-dlp", "--version"), ("ffmpeg", "-version"),
+                               ("ffprobe", "-version"), ("whisper-cli", "--help")):
+        path = executable(name)
+        if path:
+            try:
+                run([path, version_flag], f"{name} check")
+            except (SkillError, OSError) as error:
+                tool_errors[name] = str(error)
+                path = None
+        tools[name] = path
+    required = [name for name in ("yt-dlp", "ffmpeg", "ffprobe") if not tools[name]]
+    model = model_path()
+    ready = model_is_ready(model)
+    return {
+        "platform": platform.system(),
+        "tools": tools,
+        "tool_errors": tool_errors,
+        "missing_required": required,
+        "missing_for_transcription": [name for name, available in (
+            ("whisper-cli", tools["whisper-cli"]), ("whisper-model", ready),
+        ) if not available],
+        "whisper_model": str(model),
+        "youtube_js_runtime": executable("deno") or executable("node"),
+        "setup_guide": str(SETUP),
+    }
+
+
+def run(args, stage):
+    result = subprocess.run(args, env=ENV, capture_output=True, text=True, errors="replace")
+    if result.returncode != 0:
+        detail = (result.stderr.strip() or result.stdout.strip())[-2200:]
+        raise SkillError(f"{stage} failed ({result.returncode}): {detail}")
+    return result
+
+
+def atomic_write(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def write_json(path, value):
+    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def yt_args(path):
+    args = [path, "--ignore-config", "--no-playlist", "--no-progress", "--socket-timeout", "25"]
+    if not executable("deno") and executable("node"):
+        args.extend(("--js-runtimes", "node"))
+    return args
+
+
+def resolution(format_info):
+    width = format_info.get("width") or 0
+    height = format_info.get("height") or 0
+    return min(width, height) if width and height else height or width
+
+
+def format_selector(info):
+    sizes = {
+        resolution(item) for item in (info.get("formats") or [])
+        if item.get("vcodec") != "none" and not item.get("has_drm")
+    } - {0}
+    tiers = sorted(sizes, key=lambda size: (
+        size != 720, size != 1080, size > 1080, size if size > 1080 else -size,
+    ))
+    options = []
+    for size in tiers:
+        landscape = f"bv*[height={size}][width>=?{size}]"
+        portrait = f"bv*[width={size}][height>?{size}]"
+        video = f"({landscape}/{portrait})"
+        options.extend((f"{video}+ba", video))
+    return "/".join([*options, "bv*+ba", "bv*"])
+
+
+def verify_url(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
+            or parsed.password or any(char.isspace() for char in url)):
+        raise SkillError("Provide one HTTP(S) video URL with no embedded credentials.")
+
+
+def inspect_video(url, yt):
+    inspection = run(yt + [
+        "--simulate", "--dump-single-json", "--write-subs", "--write-auto-subs", "--", url,
+    ], "Video inspection")
+    info = json.loads(inspection.stdout)
+    if info.get("_type") in {"playlist", "multi_video"}:
+        raise SkillError("The URL resolves to a collection. Provide a single video or part URL.")
+    if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
+        raise SkillError("The video is not yet available as completed on-demand media.")
+    return info
+
+
+def download_video(info, metadata, job, yt, tools):
+    result = run(yt + [
+        "--load-info-json", str(metadata), "--force-overwrites", "--no-simulate",
+        "--print", "after_move:filepath", "--format", format_selector(info),
+        "--format-sort-force", "--format-sort", "vext:mp4,lang,aext:m4a",
+        "--merge-output-format", "mp4/mkv", "--output", str(job / "video.%(ext)s"),
+    ], "Video download")
+    paths = result.stdout.strip().splitlines()
+    video = Path(paths[-1]).resolve() if paths else None
+    if not video or video.parent != job or not video.is_file():
+        raise SkillError("yt-dlp did not report a downloaded media file.")
+
+    probe = run([tools["ffprobe"], "-v", "error", "-show_streams", "-show_format",
+                 "-of", "json", str(video)], "Media probe")
+    media = json.loads(probe.stdout)
+    streams = media.get("streams", [])
+    video_stream = next((stream for stream in streams if stream["codec_type"] == "video"), None)
+    audio = next((stream for stream in streams if stream["codec_type"] == "audio"), {})
+    if not video_stream or not video_stream.get("width") or not video_stream.get("height"):
+        raise SkillError("The local file has no readable video stream.")
+    duration = media.get("format", {}).get("duration") or video_stream.get("duration")
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        raise SkillError("Cannot determine the video duration.") from None
+    if not math.isfinite(duration) or duration <= 0:
+        raise SkillError("The video has no positive duration.")
+    run([tools["ffmpeg"], "-v", "error", "-nostdin", "-xerror", "-i", str(video),
+         "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], "Video decode check")
+    return {
+        "title": info.get("title") or info.get("id") or "Untitled video",
+        "source_url": info.get("webpage_url") or info.get("original_url"),
+        "duration": duration,
+        "width": video_stream["width"], "height": video_stream["height"],
+        "video": str(video), "has_audio": bool(audio),
+        "audio_language": audio.get("tags", {}).get("language"),
+    }
+
+
+def platform_captions(info, state, metadata, work, output, yt):
+    for key, flag, source in caption_candidates(info, state["audio_language"]):
+        with tempfile.TemporaryDirectory(prefix="captions-", dir=work) as directory:
+            folder = Path(directory)
+            try:
+                run(yt + [
+                    "--load-info-json", str(metadata), "--skip-download", flag, "--no-simulate",
+                    "--sub-langs", re.escape(key), "--sub-format", "srt/vtt/ttml/ass/best",
+                    "--convert-subs", "srt", "--output", str(folder / "track.%(ext)s"),
+                ], f"Platform captions ({key})")
+            except SkillError as error:
+                print(error, file=sys.stderr)
+                continue
+
+            srt = next(folder.glob("*.srt"), None)
+            stats = inspect_srt(srt, state["duration"]) if srt else None
+            if not stats:
+                continue
+            duration = state["duration"]
+            if (source == "platform_automatic" and state["has_audio"] and duration >= 120
+                    and stats["last"] - stats["first"] < duration * 0.2):
+                print(f"Skipping automatic captions ({key}) with sparse timeline coverage.", file=sys.stderr)
+                continue
+            atomic_write(output, srt.read_bytes())
+            return {"source": source, "language": language_tag(key), **stats}
+    return None
+
+
+def transcribe(state, output, work, status):
+    if not state["has_audio"]:
+        raise SkillError("No usable platform subtitles or audio stream were found.")
+    tools = status["tools"]
+    missing = status["missing_for_transcription"]
+    if missing:
+        raise SkillError(f"Local transcription requires {', '.join(missing)}. See {SETUP}. "
+                         "Then rerun prepare with the same URL and job directory.")
+
+    audio = work / "audio.wav"
+    run([tools["ffmpeg"], "-v", "error", "-nostdin", "-y", "-i", state["video"],
+         "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)],
+        "Audio extraction")
+    prefix = work / "whisper"
+    srt = prefix.with_suffix(".srt")
+    srt.unlink(missing_ok=True)
+    result = run([tools["whisper-cli"], "-m", status["whisper_model"], "-f", str(audio),
+                  "-l", "auto", "-osrt", "-of", str(prefix)], "Local Whisper transcription")
+    content = srt.read_text(encoding="utf-8-sig") if srt.is_file() else ""
+    content = repair_whisper_timing(content, state["duration"])
+    stats = inspect_srt_text(content, state["duration"])
+    if not stats:
+        raise SkillError("Local Whisper returned no usable time-coded speech. Media and audio are in "
+                         f"{work}.")
+    detected = re.search(r"auto-detected language:\s*([\w-]+)", result.stderr)
+    atomic_write(output, content.encode("utf-8"))
+    return {"source": "whisper_local", "language": detected[1] if detected else None, **stats}
+
+
+def prepare_locked(url, work, result_dir, status):
+    request = work / "request.json"
+    state_path = work / "media.json"
+    metadata = work / "source.json"
+    ready_path = work / "ready.json"
+    output = result_dir / "subtitles.srt"
+    if request.exists() and read_json(request)["url"] != url:
+        raise SkillError("This job directory belongs to another URL. Use a new directory.")
+    write_json(request, {"url": url})
+
+    if ready_path.exists():
+        ready = read_json(ready_path)
+        if Path(ready["video"]).is_file() and inspect_srt(output, ready["duration"]):
+            return ready
+        ready_path.unlink()
+
+    tools = status["tools"]
+    yt = yt_args(tools["yt-dlp"])
+    state = read_json(state_path) if state_path.exists() else None
+    if not state or not metadata.is_file() or not Path(state["video"]).is_file():
+        info = inspect_video(url, yt)
+        write_json(metadata, info)
+        state = download_video(info, metadata, work.parent, yt, tools)
+        state["source_url"] = state["source_url"] or url
+        write_json(state_path, state)
+    else:
+        info = read_json(metadata)
+
+    captions = platform_captions(info, state, metadata, work, output, yt)
+    if not captions:
+        captions = transcribe(state, output, work, status)
+    ready = {**state, "captions": captions, "srt": str(output), "result_dir": str(result_dir)}
+    write_json(ready_path, ready)
+    return ready
+
+
+def prepare(url, job):
+    verify_url(url)
+    status = dependency_status()
+    if status["missing_required"]:
+        raise SkillError(f"Missing {', '.join(status['missing_required'])}. See {SETUP}.")
+    work = job / ".work"
+    work.mkdir(parents=True, exist_ok=True)
+    result_dir = job / "result"
+    (result_dir / "images").mkdir(parents=True, exist_ok=True)
+    with (work / "prepare.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SkillError("Another prepare process is using this job directory.") from None
+        return prepare_locked(url, work, result_dir, status)
+
+
+def parse_time(value):
+    if re.fullmatch(TIMECODE, value):
+        return timecode_ms(value)
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]{1,3})?", value):
+        whole, _, fraction = value.partition(".")
+        return int(whole) * 1000 + int(fraction.ljust(3, "0"))
+    raise argparse.ArgumentTypeError("Use seconds to millisecond precision or HH:MM:SS.mmm.")
+
+
+def extract_frame(job, requested_ms, offset):
+    work = job / ".work"
+    ready = work / "ready.json"
+    if not ready.is_file():
+        raise SkillError("Run prepare successfully before selecting screenshots.")
+    state = read_json(ready)
+    target_ms = requested_ms + offset * 1000
+    if not 0 <= target_ms < state["duration"] * 1000:
+        return {"status": "out_of_bounds", "target_seconds": target_ms / 1000}
+
+    ffmpeg = executable("ffmpeg")
+    if not ffmpeg:
+        raise SkillError(f"Missing ffmpeg. See {SETUP}.")
+    candidates = work / "frames"
+    candidates.mkdir(exist_ok=True)
+    target = f"{target_ms // 1000}.{target_ms % 1000:03d}"
+    with tempfile.NamedTemporaryFile(dir=candidates, suffix=".png", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        result = run([ffmpeg, "-hide_banner", "-loglevel", "info", "-nostdin", "-y",
+                      "-copyts", "-start_at_zero", "-ss", target, "-i", state["video"],
+                      "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-update", "1",
+                      str(temporary)], "Frame extraction")
+        time_base = re.search(r"\bconfig in time_base:\s*(\d+/\d+)", result.stderr)
+        timestamp = re.search(r"\bn:\s*0\s+pts:\s*(-?\d+)", result.stderr)
+        if not time_base or not timestamp or not temporary.stat().st_size:
+            return {"status": "no_frame", "target_seconds": target_ms / 1000}
+        actual_ms = max(0, round(int(timestamp[1]) * Fraction(time_base[1]) * 1000))
+        image = candidates / f"frame-{actual_ms:09d}.png"
+        temporary.replace(image)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {"status": "candidate", "path": str(image), "target_seconds": target_ms / 1000,
+            "captured_seconds": actual_ms / 1000, "captured_timecode": timecode(actual_ms)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="check local tools and Whisper model readiness")
+    prep = commands.add_parser("prepare", help="download one video and obtain time-coded captions")
+    prep.add_argument("url")
+    frame = commands.add_parser("frame", help="extract one candidate PNG for Agent review")
+    frame.add_argument("--time", type=parse_time, required=True)
+    frame.add_argument("--offset", type=int, choices=(-1, 0, 1), default=0)
+    for command in (prep, frame):
+        command.add_argument("--job-dir", type=Path, required=True)
+
+    args = parser.parse_args()
+    try:
+        if args.command == "check":
+            status = dependency_status()
+            print(json.dumps(status, ensure_ascii=False, indent=2))
+            return int(bool(status["missing_required"]))
+        job = args.job_dir.expanduser().resolve()
+        result = (prepare(args.url, job) if args.command == "prepare"
+                  else extract_frame(job, args.time, args.offset))
+    except (SkillError, OSError, ValueError) as error:
+        print(f"video-summary: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

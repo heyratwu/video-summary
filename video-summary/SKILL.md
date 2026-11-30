@@ -1,0 +1,47 @@
+---
+name: video-summary
+description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-supported video URL with verified screenshots, a Markdown summary, and time-coded SRT subtitles. Use for 视频总结、视频笔记、带截图的视频摘要, or when asked to extract visual highlights from a video link. Runs media tools and fallback Whisper transcription locally on macOS.
+---
+
+# 视频总结 Skill
+
+用用户给出的单条视频链接，交付带时间戳、原视频截图和图注的 Markdown 总结。默认中文，用户指定语言时按要求写总结，字幕保留原语。
+
+首版运行环境为 macOS，宿主需支持本地终端。核对截图时需要宿主能够查看本地图片。
+
+## 1. 检查环境并获取字幕
+
+从 Skill 所在目录定位脚本，并用宿主的本地终端执行。下文 `<skill>` 表示 `SKILL.md` 所在目录。默认在当前对话的工作目录下为每条新视频选一个独立的任务子目录，例如 `<当前对话工作目录>/video-summary-<视频ID>`，以其绝对路径替换 `<job>`。用户指定输出位置时，以指定位置为准。
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" check
+```
+
+- `missing_required` 非空时，按 [macOS 环境配置](references/setup-macos.md) 提供安装指引，工具可用后再次检查。
+- `missing_for_transcription` 非空时，仍可先下载视频并获取源字幕。只有确实需要本地转写时，才提示补齐缺项。
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" -- "<视频链接>"
+```
+
+脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。新下载的视频保存为 `<job>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。
+
+## 2. 用字幕定位要点，逐张核对截图
+
+1. 通读 SRT。长视频可按时间分段读取，在汇总时合并重复信息。选出关键结论、数据、步骤或演示结果，记录每个要点由哪些字幕时间范围支持。片头、闲聊、广告和重复说明通常跳过。
+2. 对有配图价值的要点，在对应字幕范围内选择代表性时间 `t`，默认取中点。时间参数可用 `HH:MM:SS.mmm`、SRT 的逗号格式或秒数。
+
+   ```sh
+   python3 -B "<skill>/scripts/video_summary.py" frame --job-dir "<job>" --time '00:01:23.500'
+   ```
+
+3. 用宿主的本地图片读取能力查看 `path` 指向的 PNG。确认它清晰呈现相关界面、数据、操作或结果。转场、黑屏、无关画面、不可读细节和重复画面需要重试。没有可查看图片的能力时，只交付文字总结并说明情况。
+4. 对同一个 `--time`，依次加 `--offset 1` 和 `--offset -1` 重试。`out_of_bounds` 或 `no_frame` 可跳过。每次取得候选图后实际查看。采用第一张通过核对的图，并将其复制到 `result_dir/images/`。两次重试后仍无合适画面时，保留该文字要点及其时间范围。图注使用 `captured_timecode`，文字要点继续标注对应的字幕时间范围。
+
+## 3. 交付图文总结
+
+在 `result_dir` 中写入 `summary.md`。用标题、原视频链接和简要概述开头，然后按视频顺序列出关键要点。每个要点带上时间范围。把截图嵌到相关段落下，例如 `![参数设置界面](images/frame-000084520.png)`，并在图注写清画面内容与取帧时间。
+
+在正文注明字幕来源。`platform_manual` 对应平台人工字幕，`platform_automatic` 对应平台自动字幕，`whisper_local` 对应本地 Whisper。若没有可用截图，正文简要写明原因。若完全没有可用字幕，说明处理停在何处。
+
+交付前检查 `summary.md` 中的图片相对路径均可打开，`images/` 仅包含已采用的图，`subtitles.srt` 可读取。向用户提供可移动的 `result/` 目录以及 `video` 字段指向的本地视频链接。音频和候选截图留在 `.work/`，便于续跑。
