@@ -248,8 +248,8 @@ def transcribe(state, output, work, status):
     content = repair_whisper_timing(content, state["duration"])
     stats = inspect_srt_text(content, state["duration"])
     if not stats:
-        raise SkillError("Local Whisper returned no usable time-coded speech. Media and audio are in "
-                         f"{work}.")
+        raise SkillError("Local Whisper returned no usable time-coded speech. "
+                         f"Video: {state['video']}. Audio: {audio}.")
     detected = re.search(r"auto-detected language:\s*([\w-]+)", result.stderr)
     atomic_write(output, content.encode("utf-8"))
     return {"source": "whisper_local", "language": detected[1] if detected else None, **stats}

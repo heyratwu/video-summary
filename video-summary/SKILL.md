@@ -42,6 +42,6 @@ python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" -- "<视
 
 在 `result_dir` 中写入 `summary.md`。用标题、原视频链接和简要概述开头，然后按视频顺序列出关键要点。每个要点带上时间范围。把截图嵌到相关段落下，例如 `![参数设置界面](images/frame-000084520.png)`，并在图注写清画面内容与取帧时间。
 
-在正文注明字幕来源。`platform_manual` 对应平台人工字幕，`platform_automatic` 对应平台自动字幕，`whisper_local` 对应本地 Whisper。若没有可用截图，正文简要写明原因。若完全没有可用字幕，说明处理停在何处。
+在正文注明字幕来源。`platform_manual` 对应平台人工字幕，`platform_automatic` 对应平台自动字幕，`whisper_local` 对应本地 Whisper。若没有可用截图，正文简要写明原因。若完全没有可用字幕，说明处理停在何处，并提供已下载的视频路径（如有）。
 
 交付前检查 `summary.md` 中的图片相对路径均可打开，`images/` 仅包含已采用的图，`subtitles.srt` 可读取。向用户提供可移动的 `result/` 目录以及 `video` 字段指向的本地视频链接。音频和候选截图留在 `.work/`，便于续跑。
