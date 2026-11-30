@@ -21,8 +21,10 @@ const checkpoints = {
 const dependencies = {
   'yt-dlp': ['yt-dlp', '用于下载视频'],
   ffmpeg: ['FFmpeg', '用于处理视频和截图'],
+  ffprobe: ['ffprobe', '用于读取视频信息'],
   'whisper-cli': ['Whisper CLI', '用于将语音转换为文本'],
   'whisper-model': ['Whisper 模型', '语音转文本使用的模型'],
+  'youtube-js': ['JS 运行时（Deno/Node）', '用于解析部分受保护视频'],
 };
 const setupLabels = {
   pending: '待检查', checking: '检查中', ready: '已就绪', missing: '待安装',
