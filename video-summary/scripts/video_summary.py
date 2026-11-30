@@ -83,8 +83,24 @@ def dependency_status():
     }
 
 
-def run(args, stage):
-    result = subprocess.run(args, env=ENV, capture_output=True, text=True, errors="replace")
+def run(args, stage, progress_line=None, *, stream="stdout"):
+    if progress_line is None:
+        result = subprocess.run(args, env=ENV, capture_output=True, text=True, errors="replace")
+    else:
+        other = "stderr" if stream == "stdout" else "stdout"
+        with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as log:
+            with subprocess.Popen(args, env=ENV, text=True, errors="replace",
+                                  **{stream: subprocess.PIPE, other: log}) as child:
+                try:
+                    lines = [line for line in getattr(child, stream) if not progress_line(line)]
+                except BaseException:
+                    if child.poll() is None:
+                        child.terminate()
+                    raise
+                code = child.wait()
+            log.seek(0)
+            output = {stream: "".join(lines), other: log.read()}
+        result = subprocess.CompletedProcess(args, code, **output)
     if result.returncode != 0:
         detail = (result.stderr.strip() or result.stdout.strip())[-2200:]
         raise SkillError(f"{stage} failed ({result.returncode}): {detail}")
@@ -116,11 +132,14 @@ def progress_id(value):
     return value
 
 
+ANALYSIS_CHECKPOINTS = {"highlights": 25, "visuals": 50, "draft": 75}
+
+
 class Progress:
     def __init__(self, job, identifier):
         self.job = job
         self.path = job / ".work" / f"progress-{identifier}" / "state.json"
-        self.stage = 1
+        self.current = {"stage": 1, "state": "running", "detail": None, "percent": None, "basis": None}
 
     def start(self):
         self.path.parent.parent.mkdir(parents=True, exist_ok=True)
@@ -129,11 +148,20 @@ class Progress:
         except FileExistsError:
             raise SkillError("Open a new progress panel before retrying prepare.") from None
 
-    def update(self, stage, state="running", detail=None):
-        self.stage = stage
-        write_json(self.path, {"stage": stage, "state": state, "detail": detail})
+    def update(self, stage, detail=None, percent=None, basis=None):
+        self.save({"stage": stage, "state": "running", "detail": detail, "percent": percent, "basis": basis})
 
-    def finish(self, outcome):
+    def save(self, snapshot):
+        write_json(self.path, snapshot)
+        self.current = snapshot
+        return snapshot
+
+    def measure(self, percent, basis):
+        snapshot = {**self.current, "percent": percent, "basis": basis}
+        if snapshot != self.current:
+            self.save(snapshot)
+
+    def report_analysis(self, *, outcome=None, checkpoint=None):
         with self.path.with_name("finish.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             current = read_json(self.path)
@@ -143,13 +171,64 @@ class Progress:
                 raise SkillError("This progress run has already ended.")
             if current["stage"] != 3:
                 raise SkillError("Wait for prepare to finish before reporting the analysis outcome.")
+            if checkpoint:
+                percent = ANALYSIS_CHECKPOINTS[checkpoint]
+                if percent <= (current.get("percent") or 0):
+                    return current
+                return self.save({**current, "checkpoint": checkpoint, "percent": percent,
+                                  "basis": "milestones"})
             if outcome == "complete":
                 result = self.job / "result"
                 if any(not file.is_file() or not file.stat().st_size
                        for file in (result / "summary.md", result / "subtitles.srt")):
                     raise SkillError("Finish and verify summary.md and subtitles.srt first.")
-            self.update(3, outcome)
-            return read_json(self.path)
+                current["percent"] = 100
+            return self.save({**current, "state": outcome})
+
+
+class DownloadProgress:
+    def __init__(self, progress):
+        self.progress = progress
+        self.tracks = {}
+
+    def line(self, line):
+        prefix, _, payload = line.partition(" ")
+        if prefix not in {"VS_FORMATS", "VS_DOWNLOAD"}:
+            return False
+        try:
+            event = json.loads(payload)
+        except ValueError:
+            return True
+        if prefix == "VS_FORMATS":
+            for track in event:
+                exact, estimate = track.get("filesize"), track.get("filesize_approx")
+                self.tracks[track["format_id"]] = (0, exact or estimate, not exact, False)
+            return True
+
+        identifier, stats = event["id"], event["progress"]
+        if self.tracks and identifier not in self.tracks:
+            return True
+        downloaded = stats.get("downloaded_bytes") or 0
+        _, total, estimated, _ = self.tracks.get(identifier, (0, None, False, False))
+        exact = stats.get("total_bytes")
+        guess = stats.get("total_bytes_estimate")
+        finished = stats["status"] == "finished"
+        if finished:
+            # The final byte count also resolves unknown or approximate track sizes.
+            total, estimated = downloaded or exact or total, False
+            downloaded = total or 0
+        elif exact:
+            total, estimated = exact, False
+        elif guess and (not total or estimated):
+            total, estimated = guess, True
+        self.tracks[identifier] = (downloaded, total, estimated, finished)
+        tracks = self.tracks.values()
+        if all(track[1] and track[1] > 0 for track in tracks):
+            maximum = 100 if all(track[3] for track in tracks) else 99
+            percent = min(maximum, int(100 * sum(track[0] for track in tracks) / sum(track[1] for track in tracks)))
+            basis = "estimated_bytes" if any(track[2] for track in tracks) else "bytes"
+            self.progress.measure(percent, basis)
+        return True
 
 
 def yt_args(path):
@@ -201,18 +280,31 @@ def inspect_video(url, yt):
     return info
 
 
-def download_video(info, metadata, job, yt, tools):
+def download_video(info, metadata, job, yt, tools, progress=None):
+    transfer_args = []
+    progress_line = None
+    if progress:
+        progress_line = DownloadProgress(progress).line
+        transfer_args = [
+            "--progress", "--newline", "--progress-delta", "0.75",
+            "--print", "before_dl:VS_FORMATS %(requested_formats.:.{format_id,filesize,filesize_approx})j",
+            "--progress-template",
+            'download:VS_DOWNLOAD {"id":%(info.format_id)j,'
+            '"progress":%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate})j}',
+        ]
     result = run(yt + [
         "--load-info-json", str(metadata), "--force-overwrites", "--no-simulate",
         "--print", "after_move:filepath", "--format", format_selector(info),
         "--format-sort-force", "--format-sort", "vext:mp4,lang,aext:m4a",
         "--merge-output-format", "mp4/mkv", "--output", str(job / "video.%(ext)s"),
-    ], "Video download")
+    ] + transfer_args, "Video download", progress_line)
     paths = result.stdout.strip().splitlines()
     video = Path(paths[-1]).resolve() if paths else None
     if not video or video.parent != job or not video.is_file():
         raise SkillError("yt-dlp did not report a downloaded media file.")
 
+    if progress:
+        progress.update(1, detail="download_verify", percent=100)
     probe = run([tools["ffprobe"], "-v", "error", "-show_streams", "-show_format",
                  "-of", "json", str(video)], "Media probe")
     media = json.loads(probe.stdout)
@@ -268,7 +360,7 @@ def platform_captions(info, state, metadata, work, output, yt):
     return None
 
 
-def transcribe(state, output, work, status):
+def transcribe(state, output, work, status, progress=None):
     if not state["has_audio"]:
         raise SkillError("No usable platform subtitles or audio stream were found.")
     tools = status["tools"]
@@ -284,8 +376,21 @@ def transcribe(state, output, work, status):
     prefix = work / "whisper"
     srt = prefix.with_suffix(".srt")
     srt.unlink(missing_ok=True)
-    result = run([tools["whisper-cli"], "-m", status["whisper_model"], "-f", str(audio),
-                  "-l", "auto", "-osrt", "-of", str(prefix)], "Local Whisper transcription")
+    whisper = [tools["whisper-cli"], "-m", status["whisper_model"], "-f", str(audio),
+               "-l", "auto", "-osrt", "-of", str(prefix)]
+    progress_line = None
+    if progress:
+        whisper.append("--print-progress")
+
+        def progress_line(line):
+            match = re.match(r"^whisper_print_progress_callback:\s*progress\s*=\s*(\d{1,3})%", line)
+            if match:
+                progress.measure(min(100, int(match[1])), "audio")
+            return bool(match)
+
+    result = run(whisper, "Local Whisper transcription", progress_line, stream="stderr")
+    if progress:
+        progress.update(2, detail="subtitle_verify", percent=100, basis="audio")
     content = srt.read_text(encoding="utf-8-sig") if srt.is_file() else ""
     content = repair_whisper_timing(content, state["duration"])
     stats = inspect_srt_text(content, state["duration"])
@@ -319,7 +424,7 @@ def prepare_locked(url, work, result_dir, status, progress=None):
     if not state or not metadata.is_file() or not Path(state["video"]).is_file():
         info = inspect_video(url, yt)
         write_json(metadata, info)
-        state = download_video(info, metadata, work.parent, yt, tools)
+        state = download_video(info, metadata, work.parent, yt, tools, progress)
         state["source_url"] = state["source_url"] or url
         write_json(state_path, state)
     else:
@@ -331,7 +436,7 @@ def prepare_locked(url, work, result_dir, status, progress=None):
     if not captions:
         if progress:
             progress.update(2, detail="local_whisper")
-        captions = transcribe(state, output, work, status)
+        captions = transcribe(state, output, work, status, progress)
     ready = {**state, "captions": captions, "srt": str(output), "result_dir": str(result_dir)}
     write_json(ready_path, ready)
     return ready
@@ -410,9 +515,12 @@ def main():
     frame.add_argument("--time", type=parse_time, required=True)
     frame.add_argument("--offset", type=int, choices=(-1, 0, 1), default=0)
     finish = commands.add_parser("finish-progress", help="report the outcome of an MCP App run")
-    finish.add_argument("--progress-id", type=progress_id, required=True)
     finish.add_argument("--outcome", choices=("complete", "failed"), required=True)
-    for command in (prep, frame, finish):
+    analysis = commands.add_parser("analysis-progress", help="report a completed analysis checkpoint")
+    analysis.add_argument("--checkpoint", choices=ANALYSIS_CHECKPOINTS, required=True)
+    for command in (finish, analysis):
+        command.add_argument("--progress-id", type=progress_id, required=True)
+    for command in (prep, frame, finish, analysis):
         command.add_argument("--job-dir", type=Path, required=True)
 
     args = parser.parse_args()
@@ -431,15 +539,17 @@ def main():
                 progress.update(1)
             result = prepare(args.url, job, progress)
             if progress:
-                progress.update(3, detail=result["captions"]["source"])
+                progress.update(3, detail=result["captions"]["source"], percent=0, basis="milestones")
         elif args.command == "frame":
             result = extract_frame(job, args.time, args.offset)
+        elif args.command == "analysis-progress":
+            result = Progress(job, args.progress_id).report_analysis(checkpoint=args.checkpoint)
         else:
-            result = Progress(job, args.progress_id).finish(args.outcome)
+            result = Progress(job, args.progress_id).report_analysis(outcome=args.outcome)
     except (SkillError, OSError, ValueError, KeyboardInterrupt) as error:
         if progress:
             try:
-                progress.update(progress.stage, "failed")
+                progress.save({**progress.current, "state": "failed"})
             except OSError as progress_error:
                 print(f"video-summary progress: {progress_error}", file=sys.stderr)
         print(f"video-summary: {error or 'Interrupted'}", file=sys.stderr)

@@ -21,6 +21,12 @@ python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progre
 
 `prepare` 会检查依赖，自动记录「下载视频」和「转写字幕」的切换，字幕就绪后进入「分析总结」。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。
 
+有 `progress_id` 时，在实际完成各分析检查点后立即运行以下命令，将 `<检查点>` 依次替换为 `highlights`（要点已提炼，25%）、`visuals`（配图已核对或已确定这次仅交付文字，50%）、`draft`（`summary.md` 已写入，75%）。最终交付检查通过后再运行 `finish-progress`，将状态更新为「已完成」。
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" analysis-progress --job-dir "<job>" --progress-id "<progress_id>" --checkpoint "<检查点>"
+```
+
 需要单独诊断环境时运行：
 
 ```sh

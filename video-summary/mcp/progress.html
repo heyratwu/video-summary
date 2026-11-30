@@ -42,46 +42,36 @@
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       list-style: none;
-      margin: 22px 0 15px;
+      gap: clamp(7px, 2.5vw, 16px);
+      margin: 20px 0 16px;
       padding: 0;
-      text-align: center;
     }
-    li { position: relative; min-width: 0; }
-    li + li::before {
+    li { min-width: 0; --bar: var(--blue); }
+    strong { display: block; margin-bottom: 8px; font-size: clamp(12px, 3.7vw, 15px); line-height: 1.4; }
+    .rail { height: 8px; overflow: hidden; border-radius: 4px; background: var(--tint); }
+    .rail::after {
       content: "";
-      position: absolute;
-      top: 16px;
-      right: calc(50% + 16px);
-      width: calc(100% - 32px);
-      height: 2px;
-      background: var(--line);
+      display: block;
+      width: var(--fill, 0%);
+      height: 100%;
+      border-radius: inherit;
+      background: var(--bar);
+      transition: width 200ms ease-out;
     }
-    li[data-phase="done"]::before,
-    li[data-phase="active"]::before,
-    li[data-phase="failed"]::before { background: var(--blue); }
-    .marker {
-      display: grid;
-      place-items: center;
-      width: 34px;
-      height: 34px;
-      margin: 0 auto 8px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--surface);
-      color: var(--muted);
-      font-size: 14px;
-      font-weight: 700;
-    }
-    [data-phase="active"] .marker { border: 2px solid var(--blue); background: var(--tint); color: var(--blue); }
-    [data-phase="done"] .marker { border-color: var(--blue); background: var(--blue); color: var(--surface); }
-    [data-phase="failed"] .marker { border: 2px solid var(--error); color: var(--error); }
-    strong { display: block; font-size: clamp(12px, 3.6vw, 15px); line-height: 1.4; }
-    .phase { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
-    [data-phase="active"] .phase, [data-phase="done"] .phase { color: var(--blue); }
+    .indeterminate::after { width: 34%; animation: scan 1.6s ease-in-out infinite alternate; }
+    @keyframes scan { from { transform: translateX(-100%); } to { transform: translateX(295%); } }
+    .phase { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+    [data-phase="active"] :is(strong, .phase) { color: var(--blue); }
+    [data-phase="active"] .phase { font-weight: 700; font-variant-numeric: tabular-nums; }
+    [data-phase="failed"] { --bar: var(--error); }
     [data-phase="failed"] .phase { color: var(--error); }
     footer { border-top: 1px solid var(--line); padding-top: 11px; }
     footer p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
     #connection:not([hidden]) { margin-top: 5px; }
+    @media (prefers-reduced-motion: reduce) {
+      .rail::after { transition: none; }
+      .indeterminate::after { animation: none; transform: translateX(100%); }
+    }
   </style>
 </head>
 <body>
@@ -91,9 +81,21 @@
       <span id="count">已完成 0 / 3 步</span>
     </header>
     <ol role="list" aria-label="处理步骤">
-      <li data-phase="pending"><span class="marker" aria-hidden="true">1</span><strong>下载视频</strong><span class="phase">待开始</span></li>
-      <li data-phase="pending"><span class="marker" aria-hidden="true">2</span><strong>转写字幕</strong><span class="phase">待开始</span></li>
-      <li data-phase="pending"><span class="marker" aria-hidden="true">3</span><strong>分析总结</strong><span class="phase">待开始</span></li>
+      <li data-phase="pending">
+        <strong id="download-label">下载视频</strong>
+        <div class="rail" role="progressbar" aria-labelledby="download-label" aria-valuenow="0"></div>
+        <span class="phase">待开始</span>
+      </li>
+      <li data-phase="pending">
+        <strong id="subtitles-label">转写字幕</strong>
+        <div class="rail" role="progressbar" aria-labelledby="subtitles-label" aria-valuenow="0"></div>
+        <span class="phase">待开始</span>
+      </li>
+      <li data-phase="pending">
+        <strong id="analysis-label">分析总结</strong>
+        <div class="rail" role="progressbar" aria-labelledby="analysis-label" aria-valuenow="0"></div>
+        <span class="phase">待开始</span>
+      </li>
     </ol>
     <footer>
       <p id="detail" role="status">正在连接进度面板</p>

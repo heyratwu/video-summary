@@ -28,7 +28,9 @@ npm run build
 codex mcp add video-summary-progress -- "$(command -v node)" "$PWD/server.mjs"
 ```
 
-重新加载宿主的 MCP 配置后，在新对话中调用 Skill。面板每约 1.5 秒读取一次任务状态，进入完成或失败后停止刷新。Codex 注册命令负责连接服务，能否在对话中显示面板取决于当前版本是否启用了本地 MCP Apps。也可在支持 MCP Apps 的 VS Code Copilot Chat 中添加此 stdio 服务。宿主仅能调用 MCP 工具时，仍可通过本地脚本和对话更新完成任务。 [MCP Apps 文档](https://modelcontextprotocol.io/extensions/apps/overview) · [VS Code MCP 配置](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
+重新加载宿主的 MCP 配置后，在新对话中调用 Skill。面板每约 1.5 秒读取一次任务状态，进入完成或失败后停止刷新。进行中的百分比显示在对应进度条下方，完成后显示「已完成」。下载百分比按字节计算，预计总量以「约」标记。本地 Whisper 显示工具报告的转写百分比。平台字幕和未知总量的下载在拿到有效读数前显示「—」。分析总结按已完成的检查点更新。
+
+Codex 注册命令负责连接服务，能否在对话中显示面板取决于当前版本是否启用了本地 MCP Apps。也可在支持 MCP Apps 的 VS Code Copilot Chat 中添加此 stdio 服务。宿主仅能调用 MCP 工具时，仍可通过本地脚本和对话更新完成任务。 [MCP Apps 文档](https://modelcontextprotocol.io/extensions/apps/overview) · [VS Code MCP 配置](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
 ## 安装下载和媒体处理工具
 

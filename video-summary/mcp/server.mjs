@@ -15,9 +15,13 @@ const snapshot = z.object({
   state: z.enum(['waiting', 'running', 'complete', 'failed']),
   detail: z.enum([
     'platform_captions', 'local_whisper', 'platform_manual', 'platform_automatic', 'whisper_local',
+    'download_verify', 'subtitle_verify',
   ]).nullable(),
+  percent: z.number().int().min(0).max(100).nullable().default(null),
+  basis: z.enum(['bytes', 'estimated_bytes', 'audio', 'milestones']).nullable().default(null),
+  checkpoint: z.enum(['highlights', 'visuals', 'draft']).optional(),
 });
-const waiting = { stage: 0, state: 'waiting', detail: null };
+const waiting = { stage: 0, state: 'waiting', detail: null, percent: null, basis: null };
 
 function errorResult(text) {
   return { isError: true, content: [{ type: 'text', text }] };
