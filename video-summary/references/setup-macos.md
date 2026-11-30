@@ -2,7 +2,7 @@
 
 ## 将同一份 Skill 放到 Agent 的技能目录
 
-把 `video-summary/` 整个目录放到宿主的 Agent Skills 目录，保留 `SKILL.md`、`scripts/` 和 `references/`。也可在宿主支持时直接指定 `SKILL.md` 的路径。Agent 需要能够运行本机终端并查看本地 PNG。
+把 `video-summary/` 整个目录放到宿主的 Agent Skills 目录，保留 `SKILL.md`、`scripts/`、`references/` 和 `mcp/`。也可在宿主支持时直接指定 `SKILL.md` 的路径。Agent 需要能够运行本机终端并查看本地 PNG。
 
 | 宿主 | 用户级技能位置 | 项目级技能位置 |
 | --- | --- | --- |
@@ -11,6 +11,24 @@
 | 其他兼容宿主 | 使用宿主文档指定的 Agent Skills 目录 | 使用宿主文档指定的 Agent Skills 目录 |
 
 在支持显式调用技能的宿主中选中 `video-summary`，然后提交视频链接即可。目录格式遵循 [Agent Skills 规范](https://agentskills.io/specification)。安装位置见 [Codex Skills 文档](https://developers.openai.com/codex/skills/) 和 [Claude Code Skills 文档](https://code.claude.com/docs/en/skills)。
+
+## 启用 MCP Apps 进度面板
+
+面板需要支持渲染本地 stdio MCP Apps 的宿主，并且 MCP 服务和 Agent 的终端都能读取同一个任务目录。用 Node.js 20 或更新版本，在实际使用的 Skill 目录中构建一次：
+
+```sh
+cd "/实际路径/video-summary/mcp"
+npm ci
+npm run build
+```
+
+在宿主中添加本地 stdio MCP 服务，命令为 `node` 的绝对路径（运行 `command -v node` 查看），参数为 `mcp/server.mjs` 的绝对路径。以 Codex 的服务注册命令为例，构建完成后在同一目录执行：
+
+```sh
+codex mcp add video-summary-progress -- "$(command -v node)" "$PWD/server.mjs"
+```
+
+重新加载宿主的 MCP 配置后，在新对话中调用 Skill。面板每约 1.5 秒读取一次任务状态，进入完成或失败后停止刷新。Codex 注册命令负责连接服务，能否在对话中显示面板取决于当前版本是否启用了本地 MCP Apps。也可在支持 MCP Apps 的 VS Code Copilot Chat 中添加此 stdio 服务。宿主仅能调用 MCP 工具时，仍可通过本地脚本和对话更新完成任务。 [MCP Apps 文档](https://modelcontextprotocol.io/extensions/apps/overview) · [VS Code MCP 配置](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
 ## 安装下载和媒体处理工具
 

@@ -1,6 +1,6 @@
 ---
 name: video-summary
-description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-supported video URL with verified screenshots, a Markdown summary, and time-coded SRT subtitles. Use for 视频总结、视频笔记、带截图的视频摘要, or when asked to extract visual highlights from a video link. Runs media tools and fallback Whisper transcription locally on macOS.
+description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-supported video URL with verified screenshots, a Markdown summary, time-coded SRT subtitles, and a live progress panel when MCP Apps is available. Use for 视频总结、视频笔记、带截图的视频摘要, or when asked to extract visual highlights from a video link. Runs media tools and fallback Whisper transcription locally on macOS.
 ---
 
 # 视频总结 Skill
@@ -9,9 +9,19 @@ description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-suppor
 
 首版运行环境为 macOS，宿主需支持本地终端。核对截图时需要宿主能够查看本地图片。
 
-## 1. 检查环境并获取字幕
+## 1. 打开进度面板并获取字幕
 
 从 Skill 所在目录定位脚本，并用宿主的本地终端执行。下文 `<skill>` 表示 `SKILL.md` 所在目录。默认在当前对话的工作目录下为每条新视频选一个独立的任务子目录，例如 `<当前对话工作目录>/video-summary-<视频ID>`，以其绝对路径替换 `<job>`。用户指定输出位置时，以指定位置为准。
+
+开始下载前，用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress`，记录返回的 `progress_id`，再运行 `prepare`。面板会自行刷新，无需由 Agent 轮询进度工具。面板和本地终端必须能访问同一个任务目录。
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progress-id "<progress_id>" -- "<视频链接>"
+```
+
+`prepare` 会检查依赖，自动记录「下载视频」和「转写字幕」的切换，字幕就绪后进入「分析总结」。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。
+
+需要单独诊断环境时运行：
 
 ```sh
 python3 -B "<skill>/scripts/video_summary.py" check
@@ -20,11 +30,7 @@ python3 -B "<skill>/scripts/video_summary.py" check
 - `missing_required` 非空时，按 [macOS 环境配置](references/setup-macos.md) 提供安装指引，工具可用后再次检查。
 - `missing_for_transcription` 非空时，仍可先下载视频并获取源字幕。只有确实需要本地转写时，才提示补齐缺项。
 
-```sh
-python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" -- "<视频链接>"
-```
-
-脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。新下载的视频保存为 `<job>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。
+脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。新下载的视频保存为 `<job>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
 
 ## 2. 用字幕定位要点，逐张核对截图
 
@@ -44,4 +50,10 @@ python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" -- "<视
 
 在正文注明字幕来源。`platform_manual` 对应平台人工字幕，`platform_automatic` 对应平台自动字幕，`whisper_local` 对应本地 Whisper。若没有可用截图，正文简要写明原因。若完全没有可用字幕，说明处理停在何处，并提供已下载的视频路径（如有）。
 
-交付前检查 `summary.md` 中的图片相对路径均可打开，`images/` 仅包含已采用的图，`subtitles.srt` 可读取。向用户提供可移动的 `result/` 目录以及 `video` 字段指向的本地视频链接。音频和候选截图留在 `.work/`，便于续跑。
+交付前检查 `summary.md` 中的图片相对路径均可打开，`images/` 仅包含已采用的图，`subtitles.srt` 可读取。核对通过且有 `progress_id` 时更新面板，然后向用户提供可移动的 `result/` 目录以及 `video` 字段指向的本地视频链接。音频和候选截图留在 `.work/`，便于续跑。
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" finish-progress --job-dir "<job>" --progress-id "<progress_id>" --outcome complete
+```
+
+字幕就绪后，如果分析或交付检查遇到无法继续的错误，用同一命令传入 `--outcome failed`，并在对话中说明原因。

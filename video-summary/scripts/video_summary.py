@@ -110,6 +110,48 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def progress_id(value):
+    if not re.fullmatch(r"[a-f0-9]{32}", value):
+        raise argparse.ArgumentTypeError("Use the progress_id returned by the MCP tool.")
+    return value
+
+
+class Progress:
+    def __init__(self, job, identifier):
+        self.job = job
+        self.path = job / ".work" / f"progress-{identifier}" / "state.json"
+        self.stage = 1
+
+    def start(self):
+        self.path.parent.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.path.parent.mkdir()
+        except FileExistsError:
+            raise SkillError("Open a new progress panel before retrying prepare.") from None
+
+    def update(self, stage, state="running", detail=None):
+        self.stage = stage
+        write_json(self.path, {"stage": stage, "state": state, "detail": detail})
+
+    def finish(self, outcome):
+        with self.path.with_name("finish.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = read_json(self.path)
+            if current["state"] == outcome:
+                return current
+            if current["state"] != "running":
+                raise SkillError("This progress run has already ended.")
+            if current["stage"] != 3:
+                raise SkillError("Wait for prepare to finish before reporting the analysis outcome.")
+            if outcome == "complete":
+                result = self.job / "result"
+                if any(not file.is_file() or not file.stat().st_size
+                       for file in (result / "summary.md", result / "subtitles.srt")):
+                    raise SkillError("Finish and verify summary.md and subtitles.srt first.")
+            self.update(3, outcome)
+            return read_json(self.path)
+
+
 def yt_args(path):
     args = [path, "--ignore-config", "--no-playlist", "--no-progress", "--socket-timeout", "25"]
     if not executable("deno") and executable("node"):
@@ -255,7 +297,7 @@ def transcribe(state, output, work, status):
     return {"source": "whisper_local", "language": detected[1] if detected else None, **stats}
 
 
-def prepare_locked(url, work, result_dir, status):
+def prepare_locked(url, work, result_dir, status, progress=None):
     request = work / "request.json"
     state_path = work / "media.json"
     metadata = work / "source.json"
@@ -283,15 +325,19 @@ def prepare_locked(url, work, result_dir, status):
     else:
         info = read_json(metadata)
 
+    if progress:
+        progress.update(2, detail="platform_captions")
     captions = platform_captions(info, state, metadata, work, output, yt)
     if not captions:
+        if progress:
+            progress.update(2, detail="local_whisper")
         captions = transcribe(state, output, work, status)
     ready = {**state, "captions": captions, "srt": str(output), "result_dir": str(result_dir)}
     write_json(ready_path, ready)
     return ready
 
 
-def prepare(url, job):
+def prepare(url, job, progress=None):
     verify_url(url)
     status = dependency_status()
     if status["missing_required"]:
@@ -305,7 +351,7 @@ def prepare(url, job):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SkillError("Another prepare process is using this job directory.") from None
-        return prepare_locked(url, work, result_dir, status)
+        return prepare_locked(url, work, result_dir, status, progress)
 
 
 def parse_time(value):
@@ -359,23 +405,44 @@ def main():
     commands.add_parser("check", help="check local tools and Whisper model readiness")
     prep = commands.add_parser("prepare", help="download one video and obtain time-coded captions")
     prep.add_argument("url")
+    prep.add_argument("--progress-id", type=progress_id)
     frame = commands.add_parser("frame", help="extract one candidate PNG for Agent review")
     frame.add_argument("--time", type=parse_time, required=True)
     frame.add_argument("--offset", type=int, choices=(-1, 0, 1), default=0)
-    for command in (prep, frame):
+    finish = commands.add_parser("finish-progress", help="report the outcome of an MCP App run")
+    finish.add_argument("--progress-id", type=progress_id, required=True)
+    finish.add_argument("--outcome", choices=("complete", "failed"), required=True)
+    for command in (prep, frame, finish):
         command.add_argument("--job-dir", type=Path, required=True)
 
     args = parser.parse_args()
+    progress = None
     try:
         if args.command == "check":
             status = dependency_status()
             print(json.dumps(status, ensure_ascii=False, indent=2))
             return int(bool(status["missing_required"]))
         job = args.job_dir.expanduser().resolve()
-        result = (prepare(args.url, job) if args.command == "prepare"
-                  else extract_frame(job, args.time, args.offset))
-    except (SkillError, OSError, ValueError) as error:
-        print(f"video-summary: {error}", file=sys.stderr)
+        if args.command == "prepare":
+            if args.progress_id:
+                requested_progress = Progress(job, args.progress_id)
+                requested_progress.start()
+                progress = requested_progress
+                progress.update(1)
+            result = prepare(args.url, job, progress)
+            if progress:
+                progress.update(3, detail=result["captions"]["source"])
+        elif args.command == "frame":
+            result = extract_frame(job, args.time, args.offset)
+        else:
+            result = Progress(job, args.progress_id).finish(args.outcome)
+    except (SkillError, OSError, ValueError, KeyboardInterrupt) as error:
+        if progress:
+            try:
+                progress.update(progress.stage, "failed")
+            except OSError as progress_error:
+                print(f"video-summary progress: {progress_error}", file=sys.stderr)
+        print(f"video-summary: {error or 'Interrupted'}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
