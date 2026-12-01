@@ -1,0 +1,12 @@
+{
+  "name": "video-summary-marketplace",
+  "owner": { "name": "Wu Hao" },
+  "description": "本地单插件市场：视频总结 Skill + 可选的实时进度面板 MCP 服务。",
+  "plugins": [
+    {
+      "name": "video-summary",
+      "source": "./",
+      "description": "视频总结：下载视频、获取时间戳字幕、挑选要点并核对截图，交付 summary.md + images/ + subtitles.srt。"
+    }
+  ]
+}
