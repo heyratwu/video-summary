@@ -21,13 +21,24 @@ npm ci
 npm run build
 ```
 
-## 方式二：手动复制 Skill（Codex 等不支持 Claude Code 插件的宿主）
+## 方式二：作为 Codex 插件安装
+
+本仓库也提供 Codex 插件清单（`.codex-plugin/plugin.json`）和本地插件市场（`.agents/plugins/marketplace.json`）：
+
+```sh
+codex plugin marketplace add "/实际路径/视频总结skill"
+codex plugin add video-summary@video-summary-local
+```
+
+这会安装 `video-summary` Skill 和进度面板 MCP 服务。Codex 安装本地插件时会复制一份到插件缓存；修改本仓库后，需要更新或重新安装插件使改动进入缓存。开启新对话后使用。
+
+## 方式三：手动复制 Skill（其他兼容宿主）
 
 把 `skills/video-summary/` 整个目录放到宿主的 Agent Skills 目录，保留 `SKILL.md`、`scripts/` 和 `references/`。也可在宿主支持时直接指定 `SKILL.md` 的路径。Agent 需要能够运行本机终端并查看本地 PNG。
 
 | 宿主 | 用户级技能位置 | 项目级技能位置 |
 | --- | --- | --- |
-| Codex | `~/.agents/skills/video-summary/` | `.agents/skills/video-summary/` |
+| Codex（只装 Skill） | `~/.agents/skills/video-summary/` | `.agents/skills/video-summary/` |
 | Claude Code（不走插件） | `~/.claude/skills/video-summary/` | `.claude/skills/video-summary/` |
 | 其他兼容宿主 | 使用宿主文档指定的 Agent Skills 目录 | 使用宿主文档指定的 Agent Skills 目录 |
 

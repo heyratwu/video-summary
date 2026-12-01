@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "video-summary-progress": {
+      "command": "node",
+      "args": ["./mcp/server.mjs"],
+      "cwd": "."
+    }
+  }
+}

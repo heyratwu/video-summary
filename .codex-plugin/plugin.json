@@ -1,0 +1,18 @@
+{
+  "name": "video-summary",
+  "version": "1.0.0",
+  "description": "Summarize a video with verified screenshots, timed subtitles, and a live progress panel.",
+  "author": {
+    "name": "Wu Hao"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "视频总结",
+    "shortDescription": "视频摘要、截图和字幕",
+    "longDescription": "下载视频、提取字幕并核对关键截图，生成带时间戳的图文总结和实时进度面板。",
+    "developerName": "Wu Hao",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"]
+  }
+}

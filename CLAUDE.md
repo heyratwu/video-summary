@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-This repo is a Claude Code plugin (it is also its own single-plugin marketplace, via `.claude-plugin/marketplace.json`). It ships one skill, [video-summary](skills/video-summary/SKILL.md), that an Agent host (Claude Code as a plugin, or Codex/other hosts via a manual Skill copy) loads and executes locally on macOS. Given one YouTube/Bilibili/yt-dlp-supported video URL, it downloads the video, obtains time-coded subtitles (platform captions or local Whisper transcription), has the Agent pick key points from the subtitles, extracts and visually verifies candidate screenshots with FFmpeg, and delivers `summary.md` + `images/` + `subtitles.srt`.
+This repo supports Claude Code and Codex plugins through separate local marketplace manifests. It ships one skill, [video-summary](skills/video-summary/SKILL.md), that an Agent host loads and executes locally on macOS. Given one YouTube/Bilibili/yt-dlp-supported video URL, it downloads the video, obtains time-coded subtitles (platform captions or local Whisper transcription), has the Agent pick key points from the subtitles, extracts and visually verifies candidate screenshots with FFmpeg, and delivers `summary.md` + `images/` + `subtitles.srt`.
 
 The product requirements are in [需求文档.md](需求文档.md) (Chinese) — read it for the "why" behind behavior in the scripts. The skill's own instructions to the Agent are in [skills/video-summary/SKILL.md](skills/video-summary/SKILL.md); treat that file as the authoritative spec for runtime behavior, since it is what actually gets fed to an Agent host.
 
@@ -15,7 +15,7 @@ Four cooperating pieces:
 1. **`skills/video-summary/scripts/video_summary.py` + `scripts/subtitles.py`** — the only code that touches `yt-dlp`, `ffmpeg`/`ffprobe`, and `whisper-cli`. Invoked as a CLI with subcommands (`check`, `prepare`, `frame`, `analysis-progress`, `finish-progress`). The Agent never calls yt-dlp/ffmpeg directly — it shells out to this script and reads the JSON it prints on stdout.
 2. **`mcp/`** — an optional local stdio MCP server (`server.mjs`, built from `progress.mjs` via esbuild into the committed `dist/progress.js`) implementing MCP Apps. It renders a live HTML progress panel (`progress.html`) that polls `.work/progress-<id>/state.json` on disk — the same file the Python script writes to. The MCP server and the script communicate only through that JSON file, never directly. It now lives at the plugin root (sibling of `skills/`), not nested inside the skill, so it can be registered or disabled independently of the skill itself; `.claude-plugin/plugin.json` declares it under `mcpServers` using `${CLAUDE_PLUGIN_ROOT}` so it resolves regardless of install location. Claude Code does not run `npm install`/build steps for plugins loaded in place from a local-path marketplace, so `dist/progress.js` must stay committed — rebuild it manually (`cd mcp && npm ci && npm run build`) after editing `progress.mjs`.
 3. **`SKILL.md`** — the orchestration logic lives here, not in code. It tells the Agent exactly which CLI commands to run, in which order, with which arguments, and how to interpret the JSON results (pick a point in time, call `frame`, view the PNG, decide pass/retry/give up). Changing workflow behavior often means editing `SKILL.md`'s prose, not just the Python.
-4. **`.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json`** — the plugin manifest (name, description, the inline `mcpServers` entry) and a self-hosted marketplace listing (`source: "./"`) so the repo can be installed with `claude plugin marketplace add <this dir>` followed by `claude plugin install video-summary@video-summary-marketplace`, with no separate publishing step.
+4. **Plugin manifests** — `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` configure the Claude Code plugin; `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and `.mcp.json` configure the Codex plugin. Both expose the same Skill and progress MCP server. Codex caches a snapshot of local plugins when installed.
 
 ### Job directory layout
 
@@ -80,6 +80,9 @@ npm run build   # esbuild bundles progress.mjs -> dist/progress.js
 claude plugin marketplace add "<absolute path to this repo>"
 claude plugin install video-summary@video-summary-marketplace
 claude plugin validate .      # run from the repo root after manifest edits
+codex plugin marketplace add "<absolute path to this repo>"
+codex plugin add video-summary@video-summary-local
+codex plugin list
 ```
 
 There are no lint or test commands configured in this repo — verify changes by running the CLI against a real URL and job directory, per the acceptance scenarios in [需求文档.md](需求文档.md) section 4 (missing-tools startup, platform-subtitle path, Whisper fallback path, screenshot retry path, moving the delivered folder).
