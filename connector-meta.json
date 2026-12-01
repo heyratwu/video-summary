@@ -1,0 +1,14 @@
+{
+  "name": "视频总结",
+  "name_zh": "视频总结",
+  "name_en": "Video Summary",
+  "description": "输入视频链接，获取视频的总结内容。",
+  "description_zh": "输入视频链接，获取视频的总结内容。",
+  "description_en": "Input a video link to get the video's summary content.",
+  "source": "taskflow",
+  "type": "mcp",
+  "auth_mode": "server-side",
+  "examples_zh": ["总结这个视频的内容：https://www.bilibili.com/video/BV1MDyazeEKC/"],
+  "examples_en": ["Summarize the content of this video: https://www.bilibili.com/video/BV1MDyazeEKC/"],
+  "minWorkbuddyVersion": "0.0.1"
+}
