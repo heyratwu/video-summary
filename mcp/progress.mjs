@@ -13,11 +13,6 @@ const sources = {
   platform_automatic: '已获取平台自动字幕',
   whisper_local: '已完成本地 Whisper 转写',
 };
-const checkpoints = {
-  highlights: '已提炼要点，正在检查配图。',
-  visuals: '已完成配图检查，正在撰写总结。',
-  draft: '总结已写入，正在检查交付文件。',
-};
 const dependencies = {
   'yt-dlp': ['yt-dlp', '用于下载视频'],
   ffmpeg: ['FFmpeg', '用于处理视频和截图'],
@@ -60,9 +55,9 @@ let stopped = false;
 let mode = 'video';
 
 function describe(status) {
-  if (status.state === 'complete') return '总结和字幕已就绪，请在对话中查看交付文件。';
+  if (status.state === 'complete') return '视频和字幕已就绪，正在整理内容总结。';
   if (status.state === 'failed') {
-    const step = bars[status.stage - 1].label.textContent;
+    const step = bars[Math.max(0, status.stage - 1)].label.textContent;
     return `「${step}」未完成，请在对话中查看原因。`;
   }
   if (status.stage === 0) return '等待任务开始。';
@@ -78,9 +73,7 @@ function describe(status) {
       ? '正在用本地 Whisper 转写音频。'
       : '正在查找并校验平台字幕。';
   }
-  const activity = checkpoints[status.checkpoint]
-    ?? `${sources[status.detail] ?? '字幕已就绪'}，正在从字幕中提炼要点。`;
-  return `${activity} 百分比按已完成的检查点计算。`;
+  return sources[status.detail] ?? '字幕已就绪。';
 }
 
 function renderBar(bar, phase, value, label, valueText = label) {
@@ -133,15 +126,15 @@ function renderSetup(status) {
 
 function render(status) {
   const setup = status.setup || (mode === 'setup' && status.stage === 0);
-  title.textContent = setup ? '依赖检查与安装' : '视频总结进度';
+  title.textContent = setup ? '依赖检查与安装' : '视频处理进度';
   videoSteps.hidden = Boolean(setup);
   setupSteps.hidden = !setup;
   if (setup) {
     renderSetup(status);
     return;
   }
-  const completed = status.state === 'complete' ? 3 : Math.max(0, status.stage - 1);
-  const total = `已完成 ${completed} / 3 步`;
+  const completed = status.state === 'complete' ? 2 : Math.max(0, Math.min(2, status.stage - 1));
+  const total = `已完成 ${completed} / 2 步`;
   if (count.textContent !== total) count.textContent = total;
   bars.forEach((bar, index) => {
     const current = index + 1 === status.stage && status.state !== 'complete';

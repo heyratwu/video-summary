@@ -18,15 +18,14 @@ const dependency = z.object({
   basis: z.enum(['bytes', 'file']).nullish(),
 });
 const snapshot = z.object({
-  stage: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
+  stage: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   state: z.enum(['waiting', 'running', 'complete', 'failed']),
   detail: z.enum([
     'platform_captions', 'local_whisper', 'platform_manual', 'platform_automatic', 'whisper_local',
     'download_verify', 'subtitle_verify',
   ]).nullable(),
   percent: z.number().int().min(0).max(100).nullable().default(null),
-  basis: z.enum(['bytes', 'estimated_bytes', 'audio', 'milestones']).nullable().default(null),
-  checkpoint: z.enum(['highlights', 'visuals', 'draft']).optional(),
+  basis: z.enum(['bytes', 'estimated_bytes', 'audio']).nullable().default(null),
   setup: z.object({ items: z.record(dependencyNames, dependency) }).optional(),
 });
 const waiting = { stage: 0, state: 'waiting', detail: null, percent: null, basis: null };
@@ -51,8 +50,8 @@ registerAppResource(server, 'video-summary-progress', resourceUri, {
 }));
 
 registerAppTool(server, 'open_video_summary_progress', {
-  title: '显示视频总结进度',
-  description: 'Open the live progress panel for a video summary (prepare and finish-progress), or for a dependency check or installation (check with --job-dir and --progress-id). Use mode setup for check. This tool only opens the panel.',
+  title: '显示视频处理进度',
+  description: 'Open the live progress panel for video download and transcription (prepare), or for a dependency check or installation (check with --job-dir and --progress-id). Use mode setup for check. This tool only opens the panel.',
   inputSchema: { job_dir: z.string().refine(isAbsolute, 'Use an absolute job directory path.'),
     mode: mode.optional() },
   outputSchema: { progress_id: progressId, mode },
@@ -68,7 +67,7 @@ registerAppTool(server, 'open_video_summary_progress', {
 });
 
 registerAppTool(server, 'read_video_summary_progress', {
-  title: '读取视频总结进度',
+  title: '读取视频处理进度',
   description: 'Read the current phase for an open video summary progress panel.',
   inputSchema: { progress_id: progressId },
   outputSchema: snapshot,

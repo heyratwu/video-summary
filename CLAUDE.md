@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-This repo supports Claude Code and Codex plugins through separate local marketplace manifests. It ships one skill, [video-summary](skills/video-summary/SKILL.md), that an Agent host loads and executes locally on macOS. Given one YouTube/Bilibili/yt-dlp-supported video URL, it downloads the video, obtains time-coded subtitles (platform captions or local Whisper transcription), has the Agent pick key points from the subtitles, extracts and visually verifies candidate screenshots with FFmpeg, and delivers `summary.md` + `images/` + `subtitles.srt`.
+This repo supports Claude Code and Codex plugins through separate local marketplace manifests. It ships one skill, [video-summary](skills/video-summary/SKILL.md), that an Agent host loads and executes locally on macOS. Given one YouTube/Bilibili/yt-dlp-supported video URL, it downloads the video, obtains time-coded subtitles (platform captions or local Whisper transcription), has the Agent pick key points from the subtitles, extracts and visually verifies candidate screenshots with FFmpeg, and delivers `视频内容总结.md` + `images/` + `video.srt`.
 
 The product requirements are in [需求文档.md](需求文档.md) (Chinese) — read it for the "why" behind behavior in the scripts. The skill's own instructions to the Agent are in [skills/video-summary/SKILL.md](skills/video-summary/SKILL.md); treat that file as the authoritative spec for runtime behavior, since it is what actually gets fed to an Agent host.
 
@@ -12,7 +12,7 @@ The product requirements are in [需求文档.md](需求文档.md) (Chinese) —
 
 Four cooperating pieces:
 
-1. **`skills/video-summary/scripts/video_summary.py` + `scripts/subtitles.py`** — the only code that touches `yt-dlp`, `ffmpeg`/`ffprobe`, and `whisper-cli`. Invoked as a CLI with subcommands (`check`, `prepare`, `frame`, `analysis-progress`, `finish-progress`). The Agent never calls yt-dlp/ffmpeg directly — it shells out to this script and reads the JSON it prints on stdout.
+1. **`skills/video-summary/scripts/video_summary.py` + `scripts/subtitles.py`** — the only code that touches `yt-dlp`, `ffmpeg`/`ffprobe`, and `whisper-cli`. Invoked as a CLI with subcommands (`check`, `prepare`, `frame`). The Agent never calls yt-dlp/ffmpeg directly — it shells out to this script and reads the JSON it prints on stdout.
 2. **`mcp/`** — an optional local stdio MCP server (`server.mjs`, built from `progress.mjs` via esbuild into the committed `dist/progress.js`) implementing MCP Apps. It renders a live HTML progress panel (`progress.html`) that polls `.work/progress-<id>/state.json` on disk — the same file the Python script writes to. The MCP server and the script communicate only through that JSON file, never directly. It now lives at the plugin root (sibling of `skills/`), not nested inside the skill, so it can be registered or disabled independently of the skill itself; `.claude-plugin/plugin.json` declares it under `mcpServers` using `${CLAUDE_PLUGIN_ROOT}` so it resolves regardless of install location. Claude Code does not run `npm install`/build steps for plugins loaded in place from a local-path marketplace, so `dist/progress.js` must stay committed — rebuild it manually (`cd mcp && npm ci && npm run build`) after editing `progress.mjs`.
 3. **`SKILL.md`** — the orchestration logic lives here, not in code. It tells the Agent exactly which CLI commands to run, in which order, with which arguments, and how to interpret the JSON results (pick a point in time, call `frame`, view the PNG, decide pass/retry/give up). Changing workflow behavior often means editing `SKILL.md`'s prose, not just the Python.
 4. **Plugin manifests** — `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` configure the Claude Code plugin; `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and `.mcp.json` configure the Codex plugin. Both expose the same Skill and progress MCP server. Codex caches a snapshot of local plugins when installed.
@@ -23,11 +23,11 @@ Every run operates on one `<job>` absolute directory (caller-chosen, typically `
 
 ```
 <job>/
-  视频总结/            result_dir — the deliverable, safe to move as a whole
+  <标题目录>/          result_dir — first 20 title characters, special characters replaced by _, trailing ... if truncated
     video.<ext>
-    subtitles.srt
-    images/            only screenshots actually used in summary.md
-    summary.md
+    video.srt
+    images/            only screenshots actually used in 视频内容总结.md
+    视频内容总结.md
   .work/               scratch state, kept across reruns for resumability
     request.json       the URL this job dir is bound to (one job dir = one URL)
     source.json        yt-dlp --dump-single-json cache
@@ -46,9 +46,9 @@ Every run operates on one `<job>` absolute directory (caller-chosen, typically `
 
 ### Progress reporting model
 
-`Progress` (in `video_summary.py`) writes a single JSON snapshot file per `progress_id`; the MCP panel just reads it. Stages are numeric (`0` dependency setup, `1` download, `2` captions, `3` analysis handled by the Agent itself). `DependencyProgress` and `DownloadProgress` are adapters that translate tool-specific progress signals (Homebrew's PTY output, yt-dlp's `--progress-template` JSON lines, whisper-cli's `--print-progress` stderr) into that same snapshot shape. If no `--progress-id` is given, the same callbacks print plain lines to stderr instead — the script works identically with or without the MCP panel.
+`Progress` (in `video_summary.py`) writes a single JSON snapshot file per `progress_id`; the MCP panel just reads it. Stages are numeric (`0` dependency setup, `1` download, `2` captions); prepare marks progress complete after captions are ready. `DependencyProgress` and `DownloadProgress` are adapters that translate tool-specific progress signals (Homebrew's PTY output, yt-dlp's `--progress-template` JSON lines, whisper-cli's `--print-progress` stderr) into that same snapshot shape. If no `--progress-id` is given, the same callbacks print plain lines to stderr instead — the script works identically with or without the MCP panel.
 
-Analysis progress (stage 3) is advanced by the Agent itself calling `analysis-progress --checkpoint {highlights,visuals,draft}` at monotonically increasing percentages (25/50/75), since the script has no visibility into the Agent's own reasoning steps.
+The Agent continues writing the content summary after the two processing steps complete.
 
 ## Commands
 

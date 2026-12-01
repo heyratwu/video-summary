@@ -282,7 +282,10 @@ def progress_id(value):
     return value
 
 
-ANALYSIS_CHECKPOINTS = {"highlights": 25, "visuals": 50, "draft": 75}
+def result_folder(title):
+    name = "".join(char if char.isalnum() or char in " _-" else "_" for char in title)
+    name = name[:20].strip() or "Untitled video"
+    return name + ("..." if len(title) > 20 else "")
 
 
 class Progress:
@@ -310,31 +313,6 @@ class Progress:
         snapshot = {**self.current, "percent": percent, "basis": basis}
         if snapshot != self.current:
             self.save(snapshot)
-
-    def report_analysis(self, *, outcome=None, checkpoint=None):
-        with self.path.with_name("finish.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            current = read_json(self.path)
-            if current["state"] == outcome:
-                return current
-            if current["state"] != "running":
-                raise SkillError("This progress run has already ended.")
-            if current["stage"] != 3:
-                raise SkillError("Wait for prepare to finish before reporting the analysis outcome.")
-            if checkpoint:
-                percent = ANALYSIS_CHECKPOINTS[checkpoint]
-                if percent <= (current.get("percent") or 0):
-                    return current
-                return self.save({**current, "checkpoint": checkpoint, "percent": percent,
-                                  "basis": "milestones"})
-            if outcome == "complete":
-                result = self.job / "视频总结"
-                if any(not file.is_file() or not file.stat().st_size
-                       for file in (result / "summary.md", result / "subtitles.srt")):
-                    raise SkillError("Finish and verify summary.md and subtitles.srt first.")
-                current["percent"] = 100
-            return self.save({**current, "state": outcome})
-
 
 class DependencyProgress:
     def __init__(self, progress):
@@ -583,18 +561,19 @@ def transcribe(state, output, work, status, progress=None):
     return {"source": "whisper_local", "language": detected[1] if detected else None, **stats}
 
 
-def prepare_locked(url, work, result_dir, status, progress=None):
+def prepare_locked(url, work, status, progress=None):
     request = work / "request.json"
     state_path = work / "media.json"
     metadata = work / "source.json"
     ready_path = work / "ready.json"
-    output = result_dir / "subtitles.srt"
     if request.exists() and read_json(request)["url"] != url:
         raise SkillError("This job directory belongs to another URL. Use a new directory.")
     write_json(request, {"url": url})
 
     if ready_path.exists():
         ready = read_json(ready_path)
+        result_dir = Path(ready["result_dir"])
+        output = result_dir / "video.srt"
         if Path(ready["video"]).is_file() and inspect_srt(output, ready["duration"]):
             return ready
         ready_path.unlink()
@@ -605,11 +584,16 @@ def prepare_locked(url, work, result_dir, status, progress=None):
     if not state or not metadata.is_file() or not Path(state["video"]).is_file():
         info = inspect_video(url, yt)
         write_json(metadata, info)
+        result_dir = work.parent / result_folder(info.get("title") or info.get("id") or "Untitled video")
+        (result_dir / "images").mkdir(parents=True, exist_ok=True)
         state = download_video(info, metadata, result_dir, yt, tools, progress)
         state["source_url"] = state["source_url"] or url
         write_json(state_path, state)
     else:
         info = read_json(metadata)
+        result_dir = Path(state["video"]).parent
+
+    output = result_dir / "video.srt"
 
     if progress:
         progress.update(2, detail="platform_captions")
@@ -638,14 +622,12 @@ def prepare(url, job, progress=None):
         progress.update(1)
     work = job / ".work"
     work.mkdir(parents=True, exist_ok=True)
-    result_dir = job / "视频总结"
-    (result_dir / "images").mkdir(parents=True, exist_ok=True)
     with (work / "prepare.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SkillError("Another prepare process is using this job directory.") from None
-        return prepare_locked(url, work, result_dir, status, progress)
+        return prepare_locked(url, work, status, progress)
 
 
 def parse_time(value):
@@ -707,13 +689,7 @@ def main():
     frame = commands.add_parser("frame", help="extract one candidate PNG for Agent review")
     frame.add_argument("--time", type=parse_time, required=True)
     frame.add_argument("--offset", type=int, choices=(-1, 0, 1), default=0)
-    finish = commands.add_parser("finish-progress", help="report the outcome of an MCP App run")
-    finish.add_argument("--outcome", choices=("complete", "failed"), required=True)
-    analysis = commands.add_parser("analysis-progress", help="report a completed analysis checkpoint")
-    analysis.add_argument("--checkpoint", choices=ANALYSIS_CHECKPOINTS, required=True)
-    for command in (finish, analysis):
-        command.add_argument("--progress-id", type=progress_id, required=True)
-    for command in (prep, frame, finish, analysis):
+    for command in (prep, frame):
         command.add_argument("--job-dir", type=Path, required=True)
 
     args = parser.parse_args()
@@ -750,13 +726,10 @@ def main():
                 progress.update(1)
             result = prepare(args.url, job, progress)
             if progress:
-                progress.update(3, detail=result["captions"]["source"], percent=0, basis="milestones")
+                progress.save({"stage": 2, "state": "complete", "detail": result["captions"]["source"],
+                               "percent": 100, "basis": None})
         elif args.command == "frame":
             result = extract_frame(job, args.time, args.offset)
-        elif args.command == "analysis-progress":
-            result = Progress(job, args.progress_id).report_analysis(checkpoint=args.checkpoint)
-        else:
-            result = Progress(job, args.progress_id).report_analysis(outcome=args.outcome)
     except (SkillError, OSError, ValueError, KeyboardInterrupt) as error:
         if progress:
             try:

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>视频总结进度</title>
+  <title>视频处理进度</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -40,7 +40,7 @@
     #count { color: var(--blue); font-size: 13px; font-weight: 650; white-space: nowrap; }
     ol {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       list-style: none;
       gap: clamp(7px, 2.5vw, 16px);
       margin: 20px 0 16px;
@@ -88,8 +88,8 @@
 <body>
   <main aria-labelledby="progress-title">
     <header>
-      <h1 id="progress-title">视频总结进度</h1>
-      <span id="count">已完成 0 / 3 步</span>
+      <h1 id="progress-title">视频处理进度</h1>
+      <span id="count">已完成 0 / 2 步</span>
     </header>
     <ol id="video-steps" role="list" aria-label="处理步骤">
       <li data-phase="pending">
@@ -100,11 +100,6 @@
       <li data-phase="pending">
         <strong id="subtitles-label">转写字幕</strong>
         <div class="rail" role="progressbar" aria-labelledby="subtitles-label" aria-valuenow="0"></div>
-        <span class="phase">待开始</span>
-      </li>
-      <li data-phase="pending">
-        <strong id="analysis-label">分析总结</strong>
-        <div class="rail" role="progressbar" aria-labelledby="analysis-label" aria-valuenow="0"></div>
         <span class="phase">待开始</span>
       </li>
     </ol>
