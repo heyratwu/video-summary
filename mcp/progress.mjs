@@ -60,7 +60,7 @@ function describe(status) {
     const step = bars[Math.max(0, status.stage - 1)].label.textContent;
     return `「${step}」未完成，请在对话中查看原因。`;
   }
-  if (status.stage === 0) return '等待任务开始。';
+  if (status.stage === 0) return '解析中...';
   if (status.stage === 1) {
     if (status.detail === 'download_verify') return '传输已完成，正在校验视频。';
     return status.basis === 'estimated_bytes'
@@ -82,10 +82,8 @@ function renderBar(bar, phase, value, label, valueText = label) {
   if (active || phase === 'failed') bar.step.setAttribute('aria-current', 'step');
   else bar.step.removeAttribute('aria-current');
   if (bar.phase.textContent !== label) bar.phase.textContent = label;
-  bar.rail.style.setProperty('--fill', `${value ?? 0}%`);
-  bar.rail.classList.toggle('indeterminate', active && value === null);
-  if (value === null) bar.rail.removeAttribute('aria-valuenow');
-  else bar.rail.setAttribute('aria-valuenow', String(value));
+  bar.rail.style.setProperty('--fill', `${value}%`);
+  bar.rail.setAttribute('aria-valuenow', String(value));
   bar.rail.setAttribute('aria-valuetext', valueText);
 }
 
@@ -105,7 +103,7 @@ function renderSetup(status) {
       const measurement = item.basis === 'file' ? '当前文件 ' : '';
       label = `${label} · ${measurement}${item.percent}%`;
     }
-    const value = phase === 'done' ? 100 : item.percent ?? (phase === 'active' ? null : 0);
+    const value = phase === 'done' ? 100 : item.percent ?? 0;
     renderBar(bar, phase, value, label);
     if (phase === 'active' && !active) active = `${bar.label.textContent} ${label}`;
   }
@@ -140,15 +138,14 @@ function render(status) {
     const current = index + 1 === status.stage && status.state !== 'complete';
     let phase = index < completed ? 'done' : 'pending';
     if (current) phase = status.state === 'failed' ? 'failed' : 'active';
-    const value = current ? status.percent ?? null : phase === 'done' ? 100 : 0;
+    const value = current ? status.percent ?? 0 : phase === 'done' ? 100 : 0;
     const active = phase === 'active';
     let label = labels[phase];
     if (active) {
       const prefix = status.basis === 'estimated_bytes' ? '约 ' : '';
-      label = value === null ? '—' : `${prefix}${value}%`;
+      label = status.percent === null ? '解析中...' : `${prefix}${value}%`;
     }
-    const valueText = active && value === null ? '等待进度数据' : label;
-    renderBar(bar, phase, value, label, valueText);
+    renderBar(bar, phase, value, label);
   });
   const message = describe(status);
   if (detail.textContent !== message) detail.textContent = message;

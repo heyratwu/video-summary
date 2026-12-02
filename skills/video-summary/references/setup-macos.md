@@ -11,9 +11,9 @@ claude plugin install video-summary@video-summary-marketplace
 
 或在 Claude Code 会话中执行 `/plugin marketplace add <路径>`，再 `/plugin install video-summary@video-summary-marketplace`。路径建议用绝对路径。插件以本地路径加载时是“原地生效”的，改动脚本或 `SKILL.md` 后，下次新对话（或 `/reload-plugins`）即可生效，不需要重新安装。
 
-这一步会同时装好 `video-summary` Skill 和进度面板 MCP 服务（`video-summary-progress`），且不需要任何 Node 构建步骤——仓库里已提交构建好的 `mcp/dist/progress.js`。如果不想要进度面板，安装后在会话里运行 `/mcp`，把 `video-summary-progress` 单独关掉即可，Skill 本身不受影响（没有面板时，脚本的进度会直接打印到终端）。
+这一步会同时装好 `video-summary` Skill 和进度面板 MCP 服务（`video-summary-progress`）。仓库已提交包含服务端依赖和面板资源的 `mcp/server.mjs`，安装和运行无需 `npm ci`。如果不想要进度面板，安装后在会话里运行 `/mcp`，把 `video-summary-progress` 单独关掉即可，Skill 本身不受影响（没有面板时，脚本的进度会直接打印到终端）。
 
-如果只修改了 `mcp/progress.mjs` 或 `mcp/server.mjs`，需要重新构建一次：
+开发者修改了 `mcp/progress.mjs`、`mcp/progress.html` 或 `mcp/server.src.mjs` 后，需重新生成发布入口：
 
 ```sh
 cd "/实际路径/视频总结skill/mcp"
@@ -44,11 +44,26 @@ codex plugin add video-summary@video-summary-local
 
 在支持显式调用技能的宿主中选中 `video-summary`，然后提交视频链接即可。目录格式遵循 [Agent Skills 规范](https://agentskills.io/specification)。安装位置见 [Codex Skills 文档](https://developers.openai.com/codex/skills/) 和 [Claude Code Skills 文档](https://code.claude.com/docs/en/skills)。
 
-这种方式不自动带进度面板：`mcp/` 目录在本仓库里是插件根目录下的独立文件夹（不在 `skills/video-summary/` 里面）。如果宿主支持本地 stdio MCP Apps，可以手动把这个 `mcp/` 目录一起复制过去，再在宿主里注册本地 stdio MCP 服务，命令为 `node` 的绝对路径（运行 `command -v node` 查看），参数为 `mcp/server.mjs` 的绝对路径。仓库已提交构建好的 `dist/progress.js`，不需要再跑 `npm ci && npm run build`，除非你修改了 `progress.mjs` 或 `server.mjs`。以 Codex 的服务注册命令为例：
+这种方式不自动带进度面板：`mcp/` 目录在本仓库里是插件根目录下的独立文件夹（不在 `skills/video-summary/` 里面）。如果宿主支持本地 stdio MCP Apps，只需复制 `mcp/server.mjs` 这个文件，再在宿主里注册本地 stdio MCP 服务。运行需要 Node.js 20 或更新版本，但无需 npm 安装依赖。命令为 `node` 的绝对路径（运行 `command -v node` 查看），参数为复制后 `server.mjs` 的绝对路径。以直接使用本仓库文件注册到 Codex 为例：
 
 ```sh
 codex mcp add video-summary-progress -- "$(command -v node)" "/实际路径/视频总结skill/mcp/server.mjs"
 ```
+
+如果宿主使用 `mcpServers` JSON 手动注册，可以写成下面的形式（先把两个绝对路径换成 `command -v node` 的输出和本仓库的实际位置）。Codex 手动注册请使用上方的 `codex mcp add` 命令；仓库里的 `.mcp.json` 则由 Codex 插件清单引用：
+
+```json
+{
+  "mcpServers": {
+    "video-summary-progress": {
+      "command": "/绝对路径/node",
+      "args": ["/绝对路径/视频总结skill/mcp/server.mjs"]
+    }
+  }
+}
+```
+
+入口文件位于仓库根目录下的 `mcp/server.mjs`，不是 `skill/mcp/server.mjs` 或 `skills/video-summary/mcp/server.mjs`。使用绝对入口路径时不需要 `cwd`；如果宿主需要指定工作目录，应填仓库根目录的绝对路径，不要填 `.`。`server.mjs` 已打包服务端依赖和面板资源，复制到其他目录后也可单独运行。
 
 重新加载宿主的 MCP 配置后，在新对话中调用 Skill。面板每约 1.5 秒读取一次任务状态，视频和字幕准备完成或失败后停止刷新。进行中的百分比显示在对应进度条下方，完成后显示「已完成」。下载百分比按字节计算，预计总量以「约」标记。本地 Whisper 显示工具报告的转写百分比。平台字幕和未知总量的下载在拿到有效读数前显示「—」。内容总结在对话中继续，不占用面板步骤。
 

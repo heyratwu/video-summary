@@ -69,8 +69,6 @@
       background: var(--bar);
       transition: width 200ms ease-out;
     }
-    .indeterminate::after { width: 34%; animation: scan 1.6s ease-in-out infinite alternate; }
-    @keyframes scan { from { transform: translateX(-100%); } to { transform: translateX(295%); } }
     .phase { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
     [data-phase="active"] :is(strong, .phase) { color: var(--blue); }
     [data-phase="active"] .phase { font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -81,7 +79,6 @@
     #connection:not([hidden]) { margin-top: 5px; }
     @media (prefers-reduced-motion: reduce) {
       .rail::after { transition: none; }
-      .indeterminate::after { animation: none; transform: translateX(100%); }
     }
   </style>
 </head>
@@ -92,10 +89,10 @@
       <span id="count">已完成 0 / 2 步</span>
     </header>
     <ol id="video-steps" role="list" aria-label="处理步骤">
-      <li data-phase="pending">
+      <li data-phase="active" aria-current="step">
         <strong id="download-label">下载视频</strong>
         <div class="rail" role="progressbar" aria-labelledby="download-label" aria-valuenow="0"></div>
-        <span class="phase">待开始</span>
+        <span class="phase">解析中...</span>
       </li>
       <li data-phase="pending">
         <strong id="subtitles-label">转写字幕</strong>
@@ -105,7 +102,7 @@
     </ol>
     <ol id="dependencies" role="list" aria-label="依赖项" hidden></ol>
     <footer>
-      <p id="detail" role="status">正在连接进度面板</p>
+      <p id="detail" role="status">解析中...</p>
       <p id="connection" role="status" hidden></p>
     </footer>
   </main>

@@ -5,7 +5,7 @@
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {
-    "build": "esbuild progress.mjs --bundle --format=esm --minify --outfile=dist/progress.js"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "1.7.5",

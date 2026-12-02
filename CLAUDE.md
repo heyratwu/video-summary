@@ -13,7 +13,7 @@ The product requirements are in [需求文档.md](需求文档.md) (Chinese) —
 Four cooperating pieces:
 
 1. **`skills/video-summary/scripts/video_summary.py` + `scripts/subtitles.py`** — the only code that touches `yt-dlp`, `ffmpeg`/`ffprobe`, and `whisper-cli`. Invoked as a CLI with subcommands (`check`, `prepare`, `frame`). The Agent never calls yt-dlp/ffmpeg directly — it shells out to this script and reads the JSON it prints on stdout.
-2. **`mcp/`** — an optional local stdio MCP server (`server.mjs`, built from `progress.mjs` via esbuild into the committed `dist/progress.js`) implementing MCP Apps. It renders a live HTML progress panel (`progress.html`) that polls `.work/progress-<id>/state.json` on disk — the same file the Python script writes to. The MCP server and the script communicate only through that JSON file, never directly. It now lives at the plugin root (sibling of `skills/`), not nested inside the skill, so it can be registered or disabled independently of the skill itself; `.claude-plugin/plugin.json` declares it under `mcpServers` using `${CLAUDE_PLUGIN_ROOT}` so it resolves regardless of install location. Claude Code does not run `npm install`/build steps for plugins loaded in place from a local-path marketplace, so `dist/progress.js` must stay committed — rebuild it manually (`cd mcp && npm ci && npm run build`) after editing `progress.mjs`.
+2. **`mcp/`** — an optional local stdio MCP server implementing MCP Apps. `server.src.mjs` is the editable server source; `progress.mjs` and `progress.html` provide its live UI. `npm run build` produces the committed standalone `server.mjs` with all server dependencies and UI resources embedded. The panel polls `.work/progress-<id>/state.json` on disk — the same file the Python script writes to. The MCP server and the script communicate only through that JSON file, never directly. It lives at the plugin root (sibling of `skills/`); `.claude-plugin/plugin.json` declares it under `mcpServers` using `${CLAUDE_PLUGIN_ROOT}`. End users need Node.js ≥20 but do not need `npm ci` or `node_modules`. Rebuild the entrypoint after editing any server/UI source.
 3. **`SKILL.md`** — the orchestration logic lives here, not in code. It tells the Agent exactly which CLI commands to run, in which order, with which arguments, and how to interpret the JSON results (pick a point in time, call `frame`, view the PNG, decide pass/retry/give up). Changing workflow behavior often means editing `SKILL.md`'s prose, not just the Python.
 4. **Plugin manifests** — `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` configure the Claude Code plugin; `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and `.mcp.json` configure the Codex plugin. Both expose the same Skill and progress MCP server. Codex caches a snapshot of local plugins when installed.
 
@@ -66,12 +66,12 @@ python3 -B skills/video-summary/scripts/video_summary.py frame --job-dir "<absol
 
 ### MCP progress panel (optional, Node ≥20)
 
-`dist/progress.js` is committed, so no build is needed to install or run the panel. Rebuild it only after editing `mcp/progress.mjs` or `mcp/server.mjs`:
+`server.mjs` is committed and standalone, so end users do not need npm. For development, rebuild after editing `mcp/server.src.mjs`, `mcp/progress.mjs` or `mcp/progress.html`:
 
 ```bash
 cd mcp
 npm ci
-npm run build   # esbuild bundles progress.mjs -> dist/progress.js
+npm run build   # builds the UI, then embeds it with server dependencies in server.mjs
 ```
 
 ### Plugin install smoke test
