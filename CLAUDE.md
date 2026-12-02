@@ -46,7 +46,7 @@ Every run operates on one `<job>` absolute directory (caller-chosen, typically `
 
 ### Progress reporting model
 
-`Progress` (in `video_summary.py`) writes a single JSON snapshot file per `progress_id`; the MCP panel just reads it. Stages are numeric (`0` dependency setup, `1` download, `2` captions); prepare marks progress complete after captions are ready. `DependencyProgress` and `DownloadProgress` are adapters that translate tool-specific progress signals (Homebrew's PTY output, yt-dlp's `--progress-template` JSON lines, whisper-cli's `--print-progress` stderr) into that same snapshot shape. If no `--progress-id` is given, the same callbacks print plain lines to stderr instead — the script works identically with or without the MCP panel.
+`Progress` (in `video_summary.py`) writes a single JSON snapshot file per `progress_id`; the MCP panel just reads it. The opening tool returns both `progress_id` and `job_dir` so a reopened panel can locate its snapshot even after the MCP server restarts. Stages are numeric (`0` dependency setup, `1` download, `2` captions); prepare marks progress complete after captions are ready. `DependencyProgress` and `DownloadProgress` are adapters that translate tool-specific progress signals (Homebrew's PTY output, yt-dlp's `--progress-template` JSON lines, whisper-cli's `--print-progress` stderr) into that same snapshot shape. If no `--progress-id` is given, the same callbacks print plain lines to stderr instead — the script works identically with or without the MCP panel.
 
 The Agent continues writing the content summary after the two processing steps complete.
 

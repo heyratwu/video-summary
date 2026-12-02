@@ -53,6 +53,8 @@ const setupBars = Object.entries(dependencies).map(([name, [label, description]]
 let timer;
 let stopped = false;
 let mode = 'video';
+let jobDir;
+let progressId;
 
 function describe(status) {
   if (status.state === 'complete') return '视频和字幕已就绪，正在整理内容总结。';
@@ -161,7 +163,7 @@ async function poll(id) {
   try {
     const result = await app.callServerTool({
       name: 'read_video_summary_progress',
-      arguments: { progress_id: id },
+      arguments: { progress_id: id, ...(jobDir ? { job_dir: jobDir } : {}) },
     }, { timeout: 8000 });
     if (stopped) return;
     if (result.isError && result.content?.[0]?.text === 'Progress session expired.') {
@@ -181,6 +183,13 @@ async function poll(id) {
   timer = setTimeout(() => void poll(id), delay);
 }
 
+app.ontoolinput = (input) => {
+  jobDir = input.arguments?.job_dir;
+  if (jobDir && progressId) {
+    clearTimeout(timer);
+    void poll(progressId);
+  }
+};
 app.ontoolresult = (result) => {
   const id = result.structuredContent?.progress_id;
   if (!id || result.isError) {
@@ -188,9 +197,11 @@ app.ontoolresult = (result) => {
     return;
   }
   mode = result.structuredContent?.mode ?? 'video';
+  jobDir = result.structuredContent?.job_dir ?? jobDir;
+  progressId = id;
   if (mode === 'setup') render({ stage: 0, state: 'waiting' });
   clearTimeout(timer);
-  void poll(id);
+  void poll(progressId);
 };
 app.onteardown = async () => {
   stopped = true;

@@ -52,7 +52,7 @@ registerAppTool(server, 'open_video_summary_progress', {
   description: 'Open the live progress panel for video download and transcription (prepare), or for a dependency check or installation (check with --job-dir and --progress-id). Use mode setup for check. This tool only opens the panel.',
   inputSchema: { job_dir: z.string().refine(isAbsolute, 'Use an absolute job directory path.'),
     mode: mode.optional() },
-  outputSchema: { progress_id: progressId, mode },
+  outputSchema: { progress_id: progressId, mode, job_dir: z.string() },
   annotations: { readOnlyHint: true, openWorldHint: false },
   _meta: { ui: { resourceUri, visibility: ['model'] } },
 }, async ({ job_dir, mode = 'video' }) => {
@@ -60,19 +60,23 @@ registerAppTool(server, 'open_video_summary_progress', {
   sessions.set(id, join(job_dir, '.work', `progress-${id}`, 'state.json'));
   return {
     content: [{ type: 'text', text: `progress_id: ${id}` }],
-    structuredContent: { progress_id: id, mode },
+    structuredContent: { progress_id: id, mode, job_dir },
   };
 });
 
 registerAppTool(server, 'read_video_summary_progress', {
   title: '读取视频处理进度',
   description: 'Read the current phase for an open video summary progress panel.',
-  inputSchema: { progress_id: progressId },
+  inputSchema: { progress_id: progressId,
+    job_dir: z.string().refine(isAbsolute, 'Use an absolute job directory path.').optional() },
   outputSchema: snapshot,
   annotations: { readOnlyHint: true, openWorldHint: false },
   _meta: { ui: { visibility: ['app'] } },
-}, async ({ progress_id }) => {
-  const path = sessions.get(progress_id);
+}, async ({ progress_id, job_dir }) => {
+  // The original tool result survives reopening a chat, but this process's map may not.
+  const path = job_dir
+    ? join(job_dir, '.work', `progress-${progress_id}`, 'state.json')
+    : sessions.get(progress_id);
   if (!path) return errorResult('Progress session expired.');
   let state;
   try {

@@ -86,23 +86,23 @@
   <main aria-labelledby="progress-title">
     <header>
       <h1 id="progress-title">视频处理进度</h1>
-      <span id="count">已完成 0 / 2 步</span>
+      <span id="count">正在读取进度...</span>
     </header>
     <ol id="video-steps" role="list" aria-label="处理步骤">
-      <li data-phase="active" aria-current="step">
+      <li data-phase="pending">
         <strong id="download-label">下载视频</strong>
         <div class="rail" role="progressbar" aria-labelledby="download-label" aria-valuenow="0"></div>
-        <span class="phase">解析中...</span>
+        <span class="phase">正在读取进度...</span>
       </li>
       <li data-phase="pending">
         <strong id="subtitles-label">转写字幕</strong>
         <div class="rail" role="progressbar" aria-labelledby="subtitles-label" aria-valuenow="0"></div>
-        <span class="phase">待开始</span>
+        <span class="phase">正在读取进度...</span>
       </li>
     </ol>
     <ol id="dependencies" role="list" aria-label="依赖项" hidden></ol>
     <footer>
-      <p id="detail" role="status">解析中...</p>
+      <p id="detail" role="status">正在读取进度...</p>
       <p id="connection" role="status" hidden></p>
     </footer>
   </main>
