@@ -653,7 +653,9 @@ def extract_frame(job, requested_ms, offset):
     if not ffmpeg:
         raise SkillError(f"Missing ffmpeg. See {SETUP}.")
     candidates = work / "frames"
-    candidates.mkdir(exist_ok=True)
+    # parents=True keeps this idempotent even under the WorkBuddy sandbox's
+    # pathlib.mkdir shim, where exist_ok alone does not suppress EEXIST.
+    candidates.mkdir(parents=True, exist_ok=True)
     target = f"{target_ms // 1000}.{target_ms % 1000:03d}"
     with tempfile.NamedTemporaryFile(dir=candidates, suffix=".png", delete=False) as file:
         temporary = Path(file.name)
