@@ -2,39 +2,138 @@
 """Check dependencies, prepare a video and its SRT, or extract a candidate frame."""
 
 import argparse
-import errno
-import fcntl
 import hashlib
 import json
 import math
 import os
 import platform
-import pty
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
+import zipfile
 from collections import deque
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from subtitles import (TIMECODE, caption_candidates, inspect_srt, inspect_srt_text, language_tag,
                        repair_whisper_timing, timecode, timecode_ms)
+
+
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import msvcrt
+else:
+    import errno
+    import fcntl
+    import pty
+    import signal
 
 
 MODEL_NAME = "ggml-large-v3-turbo-q5_0.bin"
 MODEL_SIZE = 574_041_195
 MODEL_SHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
 MODEL_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{MODEL_NAME}"
-DEFAULT_MODEL = Path.home() / "Library" / "Caches" / "video-summary" / MODEL_NAME
-SETUP = Path(__file__).resolve().parents[1] / "references" / "setup-macos.md"
+REFERENCES = Path(__file__).resolve().parents[1] / "references"
+SETUP = REFERENCES / ("setup-windows.md" if WINDOWS else "setup-macos.md")
+USER_AGENT = "video-summary-skill/1.0"
+
+if WINDOWS:
+    APP_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "video-summary"
+    BIN_DIR = APP_DIR / "bin"
+    DEFAULT_MODEL = APP_DIR / "models" / MODEL_NAME
+else:
+    APP_DIR = Path.home() / "Library" / "Caches" / "video-summary"
+    BIN_DIR = None
+    DEFAULT_MODEL = APP_DIR / MODEL_NAME
+
+if WINDOWS:
+    # Frozen Python tools (yt-dlp) must emit UTF-8 even when the console code page is GBK.
+    CHILD_TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+    CHILD_FLAGS = {"stdin": subprocess.DEVNULL, "creationflags": subprocess.CREATE_NO_WINDOW}
+else:
+    CHILD_TEXT = {"text": True, "errors": "replace"}
+    CHILD_FLAGS = {}
+
+
+def _dedupe(entries):
+    seen, unique = set(), []
+    for entry in entries:
+        if not entry:
+            continue
+        key = os.path.normcase(os.path.normpath(entry))
+        if key not in seen:
+            seen.add(key)
+            unique.append(entry)
+    return unique
+
+
+def _registry_path():
+    """Read the persisted Windows PATH, so tools installed in an earlier session still resolve."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    entries = []
+    for root, subkey in ((winreg.HKEY_CURRENT_USER, "Environment"), (winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                value, _ = winreg.QueryValueEx(key, "Path")
+        except OSError:
+            continue
+        entries.extend(os.path.expandvars(part.strip()) for part in str(value).split(";") if part.strip())
+    return entries
+
+
+def _windows_tool_dirs():
+    """Directories that hold winget/scoop/chocolatey binaries but may be missing from this process."""
+    dirs = [BIN_DIR]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        links = Path(local) / "Microsoft" / "WinGet" / "Links"
+        dirs.append(links)
+        packages = links.parent / "Packages"
+        if packages.is_dir():
+            for folder in packages.glob("Gyan.FFmpeg*"):
+                dirs.extend(path for path in (*folder.glob("*/bin"), folder / "bin") if path.is_dir())
+            for folder in packages.glob("yt-dlp*"):
+                if any(folder.glob("yt-dlp.exe")):
+                    dirs.append(folder)
+    for variable in ("ProgramFiles", "ProgramW6432"):
+        base = os.environ.get(variable)
+        if base:
+            dirs.append(Path(base) / "ffmpeg" / "bin")
+    profile = os.environ.get("USERPROFILE")
+    if profile:
+        dirs.append(Path(profile) / "scoop" / "shims")
+    dirs.append(Path(r"C:\ProgramData\chocolatey\bin"))
+    return [str(path) for path in dirs if path]
+
+
+def build_path():
+    current = os.environ.get("PATH", "")
+    if WINDOWS:
+        entries = [current, *_registry_path(), *_windows_tool_dirs()]
+    else:
+        entries = [current, "/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin")]
+    return os.pathsep.join(_dedupe(part for entry in entries for part in entry.split(os.pathsep)))
+
+
 ENV = dict(os.environ)
-ENV["PATH"] = os.pathsep.join(filter(None, (
-    os.environ.get("PATH"), "/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin"),
-)))
+ENV["PATH"] = build_path()
+if WINDOWS:
+    ENV["PYTHONUTF8"] = "1"
+    ENV["PYTHONIOENCODING"] = "utf-8"
+
+
+def refresh_path():
+    """Pick up PATH changes made by an installer that just ran in this process."""
+    ENV["PATH"] = build_path()
 
 
 MEDIA_TOOLS = {"yt-dlp": "--version", "ffmpeg": "-version", "ffprobe": "-version",
@@ -45,6 +144,66 @@ DEPENDENCIES = (*MEDIA_TOOLS, "whisper-model", "youtube-js")
 
 class SkillError(Exception):
     pass
+
+
+class FileLock:
+    """Advisory lock on a sidecar file: fcntl.flock on POSIX, msvcrt.locking on Windows."""
+
+    def __init__(self, path, blocking=True):
+        self.path = path
+        self.blocking = blocking
+        self.handle = None
+
+    def acquire(self):
+        self.handle = self.path.open("a+b")
+        try:
+            if WINDOWS:
+                self.handle.seek(0, os.SEEK_END)
+                if not self.handle.tell():
+                    self.handle.write(b"\0")
+                    self.handle.flush()
+                self.handle.seek(0)
+                mode = msvcrt.LK_LOCK if self.blocking else msvcrt.LK_NBLCK
+                try:
+                    msvcrt.locking(self.handle.fileno(), mode, 1)
+                except OSError as error:
+                    raise BlockingIOError(error.errno, str(error)) from None
+            else:
+                flags = fcntl.LOCK_EX if self.blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(self.handle, flags)
+        except BaseException:
+            self.release()
+            raise
+        return self
+
+    def release(self):
+        handle, self.handle = self.handle, None
+        if not handle:
+            return
+        try:
+            if WINDOWS:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        handle.close()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def configure_stdio():
+    """Keep JSON and progress text readable when the Windows console code page is not UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
 
 def executable(name):
@@ -69,7 +228,12 @@ def model_is_ready(path):
 def check_tool(name):
     path = executable(name)
     if path:
-        run([path, MEDIA_TOOLS[name]], f"{name} check")
+        try:
+            run([path, MEDIA_TOOLS[name]], f"{name} check")
+        except SkillError as error:
+            # Some whisper.cpp builds exit non-zero after printing their usage text.
+            if name != "whisper-cli" or "usage" not in str(error).lower():
+                raise
     return path
 
 
@@ -111,11 +275,11 @@ def dependency_status(report=None):
 
 def run(args, stage, progress_line=None, *, stream="stdout"):
     if progress_line is None:
-        result = subprocess.run(args, env=ENV, capture_output=True, text=True, errors="replace")
+        result = subprocess.run(args, env=ENV, capture_output=True, **CHILD_TEXT, **CHILD_FLAGS)
     else:
         other = "stderr" if stream == "stdout" else "stdout"
         with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as log:
-            with subprocess.Popen(args, env=ENV, text=True, errors="replace",
+            with subprocess.Popen(args, env=ENV, **CHILD_TEXT, **CHILD_FLAGS,
                                   **{stream: subprocess.PIPE, other: log}) as child:
                 try:
                     lines = [line for line in getattr(child, stream) if not progress_line(line)]
@@ -137,6 +301,145 @@ DOWNLOAD_PERCENT = re.compile(r"^[#\s]*(\d{1,3}(?:\.\d+)?)%\s*$")
 TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 BREW_DOWNLOAD_SIZE = re.compile(r"\bDownloading\s+([\d.]+)\s*(B|KB|MB|GB)\s*/\s*([\d.]+)\s*(B|KB|MB|GB)\b")
 BYTE_UNITS = {"B": 1, "KB": 1_000, "MB": 1_000_000, "GB": 1_000_000_000}
+WINGET_PACKAGES = {"yt-dlp": "yt-dlp.yt-dlp", "ffmpeg": "Gyan.FFmpeg"}
+WHISPER_RELEASES = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10"
+MEDIA_SUFFIXES = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".ts", ".wmv", ".mpg", ".mpeg"}
+
+
+def http_open(url, headers=None):
+    request = Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    try:
+        return urlopen(request, timeout=30)
+    except HTTPError as error:
+        raise SkillError(f"HTTP {error.code} for {url}. See {SETUP}.") from None
+    except URLError as error:
+        raise SkillError(f"Cannot reach {url}: {error.reason}. See {SETUP}.") from None
+
+
+def download_url(url, destination, report=None, names=(), headers=None):
+    """Download with exact byte progress; used where curl is missing or unreliable (Windows)."""
+    with http_open(url, headers) as response:
+        total = int(response.headers.get("Content-Length") or 0)
+        received = 0
+        with destination.open("wb") as output:
+            while True:
+                chunk = response.read(512 * 1024)
+                if not chunk:
+                    break
+                output.write(chunk)
+                received += len(chunk)
+                if report and total:
+                    report(names, "downloading", min(100, int(100 * received / total)), "bytes")
+
+
+def stream_process(args, on_line, env=None):
+    """Run a command whose progress arrives on carriage-return redraws instead of lines."""
+    process = subprocess.Popen(args, env=env or ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               **CHILD_FLAGS)
+    recent = deque(maxlen=40)
+    pending = ""
+    try:
+        while True:
+            chunk = process.stdout.read(512)
+            if not chunk:
+                break
+            pending += chunk.decode("utf-8", "replace")
+            *lines, pending = re.split(r"[\r\n]+", pending)
+            for line in lines:
+                line = TERMINAL_ESCAPE.sub("", line).strip()
+                if line:
+                    recent.append(line)
+                    on_line(line)
+        if pending.strip():
+            recent.append(TERMINAL_ESCAPE.sub("", pending).strip())
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+        raise
+    finally:
+        process.stdout.close()
+    return process.wait(), "\n".join(recent)
+
+
+def install_winget_package(identifier, names, report):
+    report(names, "installing")
+    winget = executable("winget")
+    if not winget:
+        raise SkillError(f"winget is required to install {identifier}. See {SETUP}.")
+
+    def handle(line):
+        percent = re.search(r"(\d{1,3})\s*%", line)
+        if percent:
+            value = min(100, int(percent[1]))
+            report(names, "downloading" if value < 100 else "installing", value, "file")
+        elif re.search(r"\b(?:downloading|fetching)\b", line, re.IGNORECASE):
+            report(names, "downloading")
+        elif re.search(r"\binstalling\b", line, re.IGNORECASE):
+            report(names, "installing")
+
+    code, tail = stream_process([
+        winget, "install", "--id", identifier, "--exact", "--source", "winget", "--silent",
+        "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity",
+    ], handle)
+    # winget writes its shims into a PATH entry this process may not have inherited yet.
+    refresh_path()
+    if code and not all(executable(name) for name in names):
+        raise SkillError(f"winget install {identifier} failed ({code}): {tail[-2200:]}")
+
+
+def whisper_asset():
+    machine = platform.machine().upper()
+    if machine in {"ARM64", "AARCH64"}:
+        return "whisper-bin-win-cpu-arm64.zip"
+    if machine in {"AMD64", "X86_64", "X64"}:
+        return "whisper-bin-x64.zip"
+    return "whisper-bin-Win32.zip"
+
+
+def install_whisper_cli(report):
+    """Install whisper-cli.exe from the newest whisper.cpp release that ships Windows binaries.
+
+    Tag releases (v1.9.x) carry no assets, so the newest build tag with the zip is the target.
+    """
+    names = ("whisper-cli",)
+    report(names, "downloading")
+    asset_name = whisper_asset()
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    with http_open(WHISPER_RELEASES, headers) as response:
+        releases = json.loads(response.read().decode("utf-8"))
+    asset = next((item for release in releases for item in release.get("assets", [])
+                  if item.get("name") == asset_name), None)
+    if not asset:
+        raise SkillError(f"No Windows build ({asset_name}) in recent whisper.cpp releases. See {SETUP}.")
+
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="whisper-") as directory:
+        archive = Path(directory) / asset_name
+        download_url(asset["browser_download_url"], archive, report, names)
+        digest = str(asset.get("digest") or "")
+        if digest.startswith("sha256:"):
+            report(names, "verifying")
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != digest.split(":", 1)[1]:
+                raise SkillError("The downloaded whisper.cpp archive failed integrity verification.")
+        report(names, "installing")
+        with zipfile.ZipFile(archive) as bundle:
+            members = bundle.namelist()
+            cli = next((member for member in members
+                        if PurePosixPath(member).name.lower() == "whisper-cli.exe"), None)
+            if not cli:
+                raise SkillError("The whisper.cpp archive does not contain whisper-cli.exe.")
+            folder = PurePosixPath(cli).parent
+            for member in members:
+                name = PurePosixPath(member).name
+                if PurePosixPath(member).parent != folder or not name:
+                    continue
+                if name.lower() != "whisper-cli.exe" and not name.lower().endswith(".dll"):
+                    continue
+                with bundle.open(member) as source, (BIN_DIR / name).open("wb") as target:
+                    shutil.copyfileobj(source, target)
 
 
 def install_formula(formula, names, report):
@@ -197,33 +500,41 @@ def install_formula(formula, names, report):
         raise SkillError(f"Homebrew install {formula} failed ({code}): {''.join(recent).strip()[-2200:]}")
 
 
+def install_package(package, names, report):
+    if not WINDOWS:
+        return install_formula(package, names, report)
+    if package == "whisper.cpp":
+        return install_whisper_cli(report)
+    return install_winget_package(WINGET_PACKAGES[package], names, report)
+
+
 def install_model(report):
     names = ("whisper-model",)
     report(names, "downloading")
     destination = model_path()
     if destination.resolve() != DEFAULT_MODEL.resolve():
         raise SkillError(f"Invalid model at VIDEO_SUMMARY_WHISPER_MODEL={destination}. See {SETUP}.")
-    curl = executable("curl")
-    if not curl:
-        raise SkillError(f"Missing curl. See {SETUP}.")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with FileLock(destination.with_suffix(".lock")):
         if model_is_ready(destination):
             return
         with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=f".{MODEL_NAME}.",
                                          suffix=".part", delete=False) as handle:
             temporary = Path(handle.name)
         try:
-            def download_line(line):
-                match = DOWNLOAD_PERCENT.fullmatch(line)
-                if match:
-                    report(names, "downloading", min(100, int(float(match[1]))), "bytes")
-                return bool(match)
+            curl = executable("curl")
+            if WINDOWS or not curl:
+                download_url(MODEL_URL, temporary, report, names)
+            else:
+                def download_line(line):
+                    match = DOWNLOAD_PERCENT.fullmatch(line)
+                    if match:
+                        report(names, "downloading", min(100, int(float(match[1]))), "bytes")
+                    return bool(match)
 
-            run([curl, "-q", "--fail", "--location", "--retry", "2", "--connect-timeout", "25",
-                 "--progress-bar", "--output", str(temporary), MODEL_URL],
-                "Whisper model download", download_line, stream="stderr")
+                run([curl, "-q", "--fail", "--location", "--retry", "2", "--connect-timeout", "25",
+                     "--progress-bar", "--output", str(temporary), MODEL_URL],
+                    "Whisper model download", download_line, stream="stderr")
             report(names, "verifying")
             digest = hashlib.sha256()
             with temporary.open("rb") as model:
@@ -241,13 +552,14 @@ def install_dependencies(status, group, report):
     packages = (("yt-dlp", ("yt-dlp",)), ("ffmpeg", ("ffmpeg", "ffprobe"))) if group == "required" else (
         ("whisper.cpp", ("whisper-cli",)), (None, ("whisper-model",)),
     )
-    for formula, tools in packages:
+    for package, tools in packages:
         names = tuple(name for name in tools if name in missing)
         if not names:
             continue
-        if formula:
-            install_formula(formula, names, report)
+        if package:
+            install_package(package, names, report)
             report(names, "verifying")
+            refresh_path()
             for name in names:
                 if not check_tool(name):
                     raise SkillError(f"{name} is still unavailable after installation. See {SETUP}.")
@@ -282,9 +594,19 @@ def progress_id(value):
     return value
 
 
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{index}" for index in range(1, 10)),
+                    *(f"LPT{index}" for index in range(1, 10))}
+
+
 def result_folder(title):
     name = "".join(char if char.isalnum() or char in " _-" else "_" for char in title)
-    return name[:20].strip() or "Untitled video"
+    name = name[:20].strip()
+    if WINDOWS:
+        # Windows rejects trailing dots and spaces, and reserves a few device names.
+        name = name.rstrip(". ").strip()
+        if name.split(".")[0].upper() in WINDOWS_RESERVED:
+            name = f"_{name}"
+    return name or "Untitled video"
 
 
 class Progress:
@@ -470,6 +792,10 @@ def download_video(info, metadata, result_dir, yt, tools, progress=None):
     paths = result.stdout.strip().splitlines()
     video = Path(paths[-1]).resolve() if paths else None
     if not video or video.parent != result_dir or not video.is_file():
+        # A mismatched console code page can garble the reported path; trust the output template.
+        video = next((item.resolve() for item in sorted(result_dir.glob("video.*"))
+                      if item.is_file() and item.suffix.lower() in MEDIA_SUFFIXES), None)
+    if not video or video.parent != result_dir or not video.is_file():
         raise SkillError("yt-dlp did not report a downloaded media file.")
 
     if progress:
@@ -631,11 +957,12 @@ def prepare(url, job, progress=None):
         progress.update(1)
     work = job / ".work"
     work.mkdir(parents=True, exist_ok=True)
-    with (work / "prepare.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SkillError("Another prepare process is using this job directory.") from None
+    lock = FileLock(work / "prepare.lock", blocking=False)
+    try:
+        lock.acquire()
+    except BlockingIOError:
+        raise SkillError("Another prepare process is using this job directory.") from None
+    with lock:
         return prepare_locked(url, work, status, progress)
 
 
@@ -687,6 +1014,7 @@ def extract_frame(job, requested_ms, offset):
 
 
 def main():
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="check local tools and Whisper model readiness")

@@ -1,17 +1,19 @@
 ---
 name: video-summary
-description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-supported video URL with verified screenshots, a Markdown summary, time-coded SRT subtitles, and a live progress panel when MCP Apps is available. Use for 视频总结、视频笔记、带截图的视频摘要, or when asked to extract visual highlights from a video link. Runs media tools and fallback Whisper transcription locally on macOS.
+description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-supported video URL with verified screenshots, a Markdown summary, time-coded SRT subtitles, and a live progress panel when MCP Apps is available. Use for 视频总结、视频笔记、带截图的视频摘要, or when asked to extract visual highlights from a video link. Runs media tools and fallback Whisper transcription locally on macOS and Windows.
 ---
 
 # 视频总结 Skill
 
 用用户给出的单条视频链接，交付带时间戳、原视频截图和图注的 Markdown 总结。默认中文，用户指定语言时按要求写总结，字幕保留原语。
 
-首版运行环境为 macOS，宿主需支持本地终端。核对截图时需要宿主能够查看本地图片。
+运行环境为 macOS 或 Windows，宿主需支持本地终端。核对截图时需要宿主能够查看本地图片。
 
 ## 1. 先检查运行环境，按需展示安装面板
 
 从 Skill 所在目录定位脚本，并用宿主的本地终端执行。下文 `<skill>` 表示 `SKILL.md` 所在目录，`<cwd>` 表示当前对话工作目录。
+
+**先确定命令前缀与路径写法。** macOS 用 `python3`；Windows 用 `python`（只有启动器时用 `py -3`），路径写成 `C:\...` 形式的绝对路径。下文命令里的 `python3` 在 Windows 上替换为 `python`，`/` 分隔的路径替换为 `\`。当前平台的安装指引是 `references/setup-macos.md` 或 `references/setup-windows.md`；脚本的 `check` 输出里的 `setup_guide` 字段也会给出对应文件。
 
 **下载处理视频前必须先检查依赖环境。** `check` 不带 `--progress-id` 时只输出 JSON，不打开任何面板：
 
@@ -19,15 +21,16 @@ description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-suppor
 python3 -B "<skill>/scripts/video_summary.py" check
 ```
 
-- `missing_required` 非空时，**才**打开依赖安装面板。这一步与具体视频无关，用 `<cwd>/.video-summary-setup` 作为 `job_dir`（隐藏的临时目录），调用 `open_video_summary_progress` 并设 `mode: setup`，记录返回的 `progress_id`，再执行下方命令安装必需依赖。面板会显示依赖检查、下载、安装、验证的实时进度，最终停留在 100%。安装后重新运行 `check` 确认已就绪。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。缺项及安装方式见 [安装指引](references/setup-macos.md#安装下载和媒体处理工具)。
+- `missing_required` 非空时，**才**打开依赖安装面板。这一步与具体视频无关，用 `<cwd>/.video-summary-setup` 作为 `job_dir`（隐藏的临时目录），调用 `open_video_summary_progress` 并设 `mode: setup`，记录返回的 `progress_id`，再执行下方命令安装必需依赖。面板会显示依赖检查、下载、安装、验证的实时进度，最终停留在 100%。安装后重新运行 `check` 确认已就绪。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板) 或 [Windows 环境配置](references/setup-windows.md#启用-mcp-apps-进度面板)。缺项及安装方式见 [macOS 安装指引](references/setup-macos.md#安装下载和媒体处理工具) 或 [Windows 安装指引](references/setup-windows.md#安装下载和媒体处理工具)。
 
   ```sh
   python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<cwd>/.video-summary-setup" --progress-id "<progress_id>" --install required
   ```
 
-- 只有 `missing_for_transcription` 非空时，先不打开安装面板，仍可下载视频并获取源字幕。只有确实需要本地转写且用户要求补装时，才用新的 `mode: setup` 面板执行 `check --install transcription`，同样传入 `<cwd>/.video-summary-setup` 和新的 `progress_id`。
+- 只有 `missing_for_transcription` 非空时，先不打开安装面板，仍可下载视频并获取源字幕。只有确实需要本地转写且用户要求补装时，才用新的 `mode: setup` 面板执行 `check --install transcription`，同样传入 `<cwd>/.video-summary-setup` 和新的 `progress_id`。Windows 上这一步会从 whisper.cpp 发布页安装 `whisper-cli.exe` 并下载模型，说明见 [Windows 安装指引](references/setup-windows.md#需要本地转写时安装-whisper)。
 - 两个列表都为空，说明环境齐全：**不要打开依赖检查与安装面板**，直接进入第 2 节。
 - 没有进度面板时，省略 `--progress-id`，补装时仍使用相应的 `--install`，从终端输出查看逐项进度。
+- 安装失败时，脚本的错误信息会带上当前平台的 `setup_guide` 路径，按其中的手动安装方式处理，不要反复重试同一条安装命令。
 
 ## 2. 解析标题目录、打开进度面板并获取字幕
 
@@ -37,7 +40,7 @@ python3 -B "<skill>/scripts/video_summary.py" check
 python3 -B "<skill>/scripts/video_summary.py" resolve -- "<视频链接>"
 ```
 
-响应中的 `folder` 是交付目录名：视频标题取前 20 个字符，超过长度直接截断、末尾不加省略号，特殊字符替换为 `_`。默认把 `<cwd>/<folder>` 的绝对路径作为 `<job>`；这是任务目录，也是最终交付目录。用户指定输出位置时，直接用该位置作为 `<job>`，不再追加标题目录。
+响应中的 `folder` 是交付目录名：视频标题取前 20 个字符，超过长度直接截断、末尾不加省略号，特殊字符替换为 `_`。默认把 `<cwd>/<folder>` 的绝对路径作为 `<job>`；这是任务目录，也是最终交付目录。用户指定输出位置时，直接用该位置作为 `<job>`，不再追加标题目录。Windows 上 `<job>` 与传给面板的 `job_dir` 都用 `C:\...` 形式的绝对路径，含空格时加引号。
 
 用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress`（`mode: video`），记录返回的 `progress_id`，再运行 `prepare`。面板会自行刷新，无需由 Agent 轮询进度工具。面板和本地终端必须能访问同一个任务目录。
 

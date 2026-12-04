@@ -44,6 +44,8 @@ codex plugin add video-summary@video-summary-local
 
 在支持显式调用技能的宿主中选中 `video-summary`，然后提交视频链接即可。目录格式遵循 [Agent Skills 规范](https://agentskills.io/specification)。安装位置见 [Codex Skills 文档](https://developers.openai.com/codex/skills/) 和 [Claude Code Skills 文档](https://code.claude.com/docs/en/skills)。
 
+### 启用 MCP Apps 进度面板
+
 这种方式不自动带进度面板：`mcp/` 目录在本仓库里是插件根目录下的独立文件夹（不在 `skills/video-summary/` 里面）。如果宿主支持本地 stdio MCP Apps，只需复制 `mcp/server.mjs` 这个文件，再在宿主里注册本地 stdio MCP 服务。运行需要 Node.js 20 或更新版本，但无需 npm 安装依赖。命令为 `node` 的绝对路径（运行 `command -v node` 查看），参数为复制后 `server.mjs` 的绝对路径。以直接使用本仓库文件注册到 Codex 为例：
 
 ```sh
