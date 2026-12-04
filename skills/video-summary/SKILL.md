@@ -9,31 +9,39 @@ description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-suppor
 
 首版运行环境为 macOS，宿主需支持本地终端。核对截图时需要宿主能够查看本地图片。
 
-## 1. 打开进度面板并获取字幕
+## 1. 先检查运行环境，按需展示安装面板
 
 从 Skill 所在目录定位脚本，并用宿主的本地终端执行。下文 `<skill>` 表示 `SKILL.md` 所在目录。默认在当前对话的工作目录下为每条新视频选一个独立的任务子目录，例如 `<当前对话工作目录>/video-summary-<视频ID>`，以其绝对路径替换 `<job>`。用户指定输出位置时，以指定位置为准。
 
-开始下载前，用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress`，记录返回的 `progress_id`，再运行 `prepare`。面板会自行刷新，无需由 Agent 轮询进度工具。面板和本地终端必须能访问同一个任务目录。
+**下载处理视频前必须先检查依赖环境。** `check` 不带 `--progress-id` 时只输出 JSON，不打开任何面板：
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" check
+```
+
+- `missing_required` 非空时，**才**用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress` 并设 `mode: setup`，记录返回的 `progress_id`，再执行下方命令安装必需依赖。面板会显示依赖检查、下载、安装、验证的实时进度，最终停留在 100%。安装后重新运行 `check` 确认已就绪。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。缺项及安装方式见 [安装指引](references/setup-macos.md#安装下载和媒体处理工具)。
+
+  ```sh
+  python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress-id "<progress_id>" --install required
+  ```
+
+- 只有 `missing_for_transcription` 非空时，先不打开安装面板，仍可下载视频并获取源字幕。只有确实需要本地转写且用户要求补装时，才用新的 `mode: setup` 面板执行 `check --install transcription`，传入任务目录和新的 `progress_id`。
+- 两个列表都为空，说明环境齐全：**不要打开依赖检查与安装面板**，直接进入第 2 节。
+- 没有进度面板时，省略 `--progress-id`，补装时仍使用相应的 `--install`，从终端输出查看逐项进度。
+
+## 2. 打开进度面板并获取字幕
+
+环境就绪后，用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress`（`mode: video`），记录返回的 `progress_id`，再运行 `prepare`。面板会自行刷新，无需由 Agent 轮询进度工具。面板和本地终端必须能访问同一个任务目录。
 
 ```sh
 python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progress-id "<progress_id>" -- "<视频链接>"
 ```
 
-`prepare` 先逐项检查依赖，必需依赖就绪后依次显示「下载视频」「转写字幕」。字幕准备完成后，面板自动显示「已完成」；后续内容总结由 Agent 在对话中继续。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。
+`prepare` 只显示「下载视频」「转写字幕」两个步骤，不再重复展示依赖检查面板。字幕准备完成后，面板自动显示「已完成」；后续内容总结由 Agent 在对话中继续。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。
 
-首次配置或需要单独诊断环境时，先用 `job_dir: <job>` 和 `mode: setup` 调用 `open_video_summary_progress`，再执行：
+脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。交付目录以视频标题命名：取前 20 个字符，超过长度时直接截断、末尾不添加省略号，特殊字符替换为 `_`。新下载的视频保存为 `<job>/<标题目录>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper，输出为 `video.srt`。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
 
-```sh
-python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress-id "<progress_id>"
-```
-
-- `missing_required` 非空时，给出缺项及对应的 [安装指引](references/setup-macos.md#安装下载和媒体处理工具)。用户要求补装时，打开新的 `mode: setup` 面板，并在 `check` 命令后加上 `--install required`。检查、下载、安装和验证会用同一组步骤条显示。
-- `missing_for_transcription` 非空时，仍可先下载视频并获取源字幕。只有需要本地转写且用户要求补装时，才用新面板执行 `check --install transcription`，同样传入任务目录和新的 `progress_id`。
-- 没有进度面板时，直接运行 `check`，补装时仍使用相应的 `--install`，从终端查看逐项进度。
-
-脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。交付目录以视频标题命名：取前 20 个字符，原标题超过 20 个字符则在末尾添加 `...`，特殊字符替换为 `_`。新下载的视频保存为 `<job>/<标题目录>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper，输出为 `video.srt`。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
-
-## 2. 用字幕定位要点，逐张核对截图
+## 3. 用字幕定位要点，逐张核对截图
 
 1. 通读 SRT。长视频可按时间分段读取，在汇总时合并重复信息。选出关键结论、数据、步骤或演示结果，记录每个要点由哪些字幕时间范围支持。片头、闲聊、广告和重复说明通常跳过。
 2. 对有配图价值的要点，在对应字幕范围内选择代表性时间 `t`，默认取中点。时间参数可用 `HH:MM:SS.mmm`、SRT 的逗号格式或秒数。
@@ -45,7 +53,7 @@ python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress
 3. 用宿主的本地图片读取能力查看 `path` 指向的 PNG。确认它清晰呈现相关界面、数据、操作或结果。转场、黑屏、无关画面、不可读细节和重复画面需要重试。没有可查看图片的能力时，只交付文字总结并说明情况。
 4. 对同一个 `--time`，依次加 `--offset 1` 和 `--offset -1` 重试。`out_of_bounds` 或 `no_frame` 可跳过。每次取得候选图后实际查看。采用第一张通过核对的图，并将其复制到 `result_dir/images/`。两次重试后仍无合适画面时，保留该文字要点及其时间范围。图注使用 `captured_timecode`，文字要点继续标注对应的字幕时间范围。
 
-## 3. 交付图文总结
+## 4. 交付图文总结
 
 在 `result_dir` 中写入 `视频内容总结.md`。用标题、原视频链接和简要概述开头，然后按视频顺序列出关键要点。每个要点带上时间范围。把截图嵌到相关段落下，例如 `![参数设置界面](images/frame-000084520.png)`，并在图注写清画面内容与取帧时间。
 

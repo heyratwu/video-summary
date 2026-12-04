@@ -55,6 +55,9 @@ let stopped = false;
 let mode = 'video';
 let jobDir;
 let progressId;
+// Installing/verifying emit no fresh percentage. Remember the last one so a
+// dependency bar keeps its progress instead of snapping back to 0.
+const setupValues = new Map();
 
 function describe(status) {
   if (status.state === 'complete') return '视频和字幕已就绪，正在整理内容总结。';
@@ -101,11 +104,21 @@ function renderSetup(status) {
     if (item.state === 'missing' && !requiredDependencies.includes(bar.name)) {
       label = '按需安装';
     }
+    let value;
+    if (phase === 'done') {
+      value = 100;
+    } else if (phase === 'pending') {
+      value = 0;
+    } else {
+      value = item.percent ?? setupValues.get(bar.name) ?? 0;
+    }
+    setupValues.set(bar.name, value);
     if (item.state === 'downloading' && item.percent != null) {
       const measurement = item.basis === 'file' ? '当前文件 ' : '';
       label = `${label} · ${measurement}${item.percent}%`;
+    } else if (phase === 'active' && value > 0) {
+      label = `${label} · ${value}%`;
     }
-    const value = phase === 'done' ? 100 : item.percent ?? 0;
     renderBar(bar, phase, value, label);
     if (phase === 'active' && !active) active = `${bar.label.textContent} ${label}`;
   }
@@ -185,6 +198,7 @@ async function poll(id) {
 
 app.ontoolinput = (input) => {
   jobDir = input.arguments?.job_dir;
+  if (input.arguments?.mode === 'setup') setupValues.clear();
   if (jobDir && progressId) {
     clearTimeout(timer);
     void poll(progressId);
@@ -199,7 +213,10 @@ app.ontoolresult = (result) => {
   mode = result.structuredContent?.mode ?? 'video';
   jobDir = result.structuredContent?.job_dir ?? jobDir;
   progressId = id;
-  if (mode === 'setup') render({ stage: 0, state: 'waiting' });
+  if (mode === 'setup') {
+    setupValues.clear();
+    render({ stage: 0, state: 'waiting' });
+  }
   clearTimeout(timer);
   void poll(progressId);
 };

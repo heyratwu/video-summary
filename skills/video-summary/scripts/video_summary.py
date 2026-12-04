@@ -135,7 +135,7 @@ def run(args, stage, progress_line=None, *, stream="stdout"):
 
 DOWNLOAD_PERCENT = re.compile(r"^[#\s]*(\d{1,3}(?:\.\d+)?)%\s*$")
 TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-BREW_DOWNLOAD_SIZE = re.compile(r"\bDownloading\s+([\d.]+)\s*(B|KB|MB|GB)/\s*([\d.]+)\s*(B|KB|MB|GB)\b")
+BREW_DOWNLOAD_SIZE = re.compile(r"\bDownloading\s+([\d.]+)\s*(B|KB|MB|GB)\s*/\s*([\d.]+)\s*(B|KB|MB|GB)\b")
 BYTE_UNITS = {"B": 1, "KB": 1_000, "MB": 1_000_000, "GB": 1_000_000_000}
 
 
@@ -284,8 +284,7 @@ def progress_id(value):
 
 def result_folder(title):
     name = "".join(char if char.isalnum() or char in " _-" else "_" for char in title)
-    name = name[:20].strip() or "Untitled video"
-    return name + ("..." if len(title) > 20 else "")
+    return name[:20].strip() or "Untitled video"
 
 
 class Progress:
@@ -609,13 +608,11 @@ def prepare_locked(url, work, status, progress=None):
 
 def prepare(url, job, progress=None):
     verify_url(url)
-    setup = DependencyProgress(progress) if progress else None
-    try:
-        status = dependency_status(setup.report if setup else None)
-    except (SkillError, OSError, ValueError, KeyboardInterrupt):
-        if setup:
-            setup.fail()
-        raise
+    # Environment checks stay silent here. The caller checks dependencies before
+    # opening a video panel, so that panel only ever shows download/caption steps.
+    # Writing setup items into this progress_id would flip the panel to the
+    # dependency view, even when nothing is missing.
+    status = dependency_status()
     if status["missing_required"]:
         raise SkillError(f"Missing {', '.join(status['missing_required'])}. See {SETUP}.")
     if progress:
@@ -710,7 +707,9 @@ def main():
                 status = dependency_status(report)
                 if args.install:
                     install_dependencies(status, args.install, report)
-                    status = dependency_status(report)
+                    # Re-check silently: reporting "checking" again would push the
+                    # freshly installed bars back to 0 before they settle at 100%.
+                    status = dependency_status()
             except (SkillError, OSError, ValueError, KeyboardInterrupt):
                 if setup:
                     setup.fail()

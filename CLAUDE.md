@@ -23,7 +23,7 @@ Every run operates on one `<job>` absolute directory (caller-chosen, typically `
 
 ```
 <job>/
-  <标题目录>/          result_dir — first 20 title characters, special characters replaced by _, trailing ... if truncated
+  <标题目录>/          result_dir — first 20 title characters, special characters replaced by _, no trailing ellipsis when truncated
     video.<ext>
     video.srt
     images/            only screenshots actually used in 视频内容总结.md
@@ -48,6 +48,8 @@ Every run operates on one `<job>` absolute directory (caller-chosen, typically `
 
 `Progress` (in `video_summary.py`) writes a single JSON snapshot file per `progress_id`; the MCP panel just reads it. The opening tool returns both `progress_id` and `job_dir` so a reopened panel can locate its snapshot even after the MCP server restarts. Stages are numeric (`0` dependency setup, `1` download, `2` captions); prepare marks progress complete after captions are ready. `DependencyProgress` and `DownloadProgress` are adapters that translate tool-specific progress signals (Homebrew's PTY output, yt-dlp's `--progress-template` JSON lines, whisper-cli's `--print-progress` stderr) into that same snapshot shape. If no `--progress-id` is given, the same callbacks print plain lines to stderr instead — the script works identically with or without the MCP panel.
 
+The Agent runs a silent `check` (no `--progress-id`) first. Only when it reports missing dependencies does it open a `mode: setup` panel and pass that progress id to `check --install`; `prepare` checks dependencies silently so a video panel never flips to the dependency view. During setup, the panel keeps the last known percentage through installing/verifying and ends at 100%.
+
 The Agent continues writing the content summary after the two processing steps complete.
 
 ## Commands
@@ -57,7 +59,7 @@ There is no package manager, build step, or test suite for the Python side — i
 Run the CLI directly:
 
 ```bash
-python3 -B skills/video-summary/scripts/video_summary.py check --job-dir "<absolute job dir>"
+python3 -B skills/video-summary/scripts/video_summary.py check
 python3 -B skills/video-summary/scripts/video_summary.py prepare --job-dir "<absolute job dir>" -- "<video url>"
 python3 -B skills/video-summary/scripts/video_summary.py frame --job-dir "<absolute job dir>" --time '00:01:23.500'
 ```
