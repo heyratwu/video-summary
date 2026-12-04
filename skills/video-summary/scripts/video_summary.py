@@ -438,6 +438,17 @@ def inspect_video(url, yt):
     return info
 
 
+def resolve_title(url):
+    """Resolve the video title and its output folder name without downloading."""
+    verify_url(url)
+    status = dependency_status()
+    if status["missing_required"]:
+        raise SkillError(f"Missing {', '.join(status['missing_required'])}. See {SETUP}.")
+    info = inspect_video(url, yt_args(status["tools"]["yt-dlp"]))
+    title = info.get("title") or info.get("id") or "Untitled video"
+    return {"title": title, "folder": result_folder(title)}
+
+
 def download_video(info, metadata, result_dir, yt, tools, progress=None):
     transfer_args = []
     progress_line = None
@@ -583,7 +594,8 @@ def prepare_locked(url, work, status, progress=None):
     if not state or not metadata.is_file() or not Path(state["video"]).is_file():
         info = inspect_video(url, yt)
         write_json(metadata, info)
-        result_dir = work.parent / result_folder(info.get("title") or info.get("id") or "Untitled video")
+        # The job directory is the title directory itself; no nested wrapper.
+        result_dir = work.parent
         (result_dir / "images").mkdir(parents=True, exist_ok=True)
         state = download_video(info, metadata, result_dir, yt, tools, progress)
         state["source_url"] = state["source_url"] or url
@@ -682,6 +694,8 @@ def main():
                        help="install missing dependencies for the chosen group, then check again")
     check.add_argument("--progress-id", type=progress_id)
     check.add_argument("--job-dir", type=Path)
+    resolve = commands.add_parser("resolve", help="resolve a video title and its output folder name")
+    resolve.add_argument("url")
     prep = commands.add_parser("prepare", help="download one video and obtain time-coded captions")
     prep.add_argument("url")
     prep.add_argument("--progress-id", type=progress_id)
@@ -718,7 +732,10 @@ def main():
                 setup.save("complete")
             print(json.dumps(status, ensure_ascii=False, indent=2))
             return int(bool(status["missing_required"]))
-        job = args.job_dir.expanduser().resolve()
+        if args.command == "resolve":
+            result = resolve_title(args.url)
+        else:
+            job = args.job_dir.expanduser().resolve()
         if args.command == "prepare":
             if args.progress_id:
                 requested_progress = Progress(job, args.progress_id)

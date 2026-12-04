@@ -11,7 +11,7 @@ description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-suppor
 
 ## 1. 先检查运行环境，按需展示安装面板
 
-从 Skill 所在目录定位脚本，并用宿主的本地终端执行。下文 `<skill>` 表示 `SKILL.md` 所在目录。默认在当前对话的工作目录下为每条新视频选一个独立的任务子目录，例如 `<当前对话工作目录>/video-summary-<视频ID>`，以其绝对路径替换 `<job>`。用户指定输出位置时，以指定位置为准。
+从 Skill 所在目录定位脚本，并用宿主的本地终端执行。下文 `<skill>` 表示 `SKILL.md` 所在目录，`<cwd>` 表示当前对话工作目录。
 
 **下载处理视频前必须先检查依赖环境。** `check` 不带 `--progress-id` 时只输出 JSON，不打开任何面板：
 
@@ -19,19 +19,27 @@ description: Summarize a single YouTube, Bilibili (B站), or other yt-dlp-suppor
 python3 -B "<skill>/scripts/video_summary.py" check
 ```
 
-- `missing_required` 非空时，**才**用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress` 并设 `mode: setup`，记录返回的 `progress_id`，再执行下方命令安装必需依赖。面板会显示依赖检查、下载、安装、验证的实时进度，最终停留在 100%。安装后重新运行 `check` 确认已就绪。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。缺项及安装方式见 [安装指引](references/setup-macos.md#安装下载和媒体处理工具)。
+- `missing_required` 非空时，**才**打开依赖安装面板。这一步与具体视频无关，用 `<cwd>/.video-summary-setup` 作为 `job_dir`（隐藏的临时目录），调用 `open_video_summary_progress` 并设 `mode: setup`，记录返回的 `progress_id`，再执行下方命令安装必需依赖。面板会显示依赖检查、下载、安装、验证的实时进度，最终停留在 100%。安装后重新运行 `check` 确认已就绪。需要配置面板时，见 [macOS 环境配置](references/setup-macos.md#启用-mcp-apps-进度面板)。缺项及安装方式见 [安装指引](references/setup-macos.md#安装下载和媒体处理工具)。
 
   ```sh
-  python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<job>" --progress-id "<progress_id>" --install required
+  python3 -B "<skill>/scripts/video_summary.py" check --job-dir "<cwd>/.video-summary-setup" --progress-id "<progress_id>" --install required
   ```
 
-- 只有 `missing_for_transcription` 非空时，先不打开安装面板，仍可下载视频并获取源字幕。只有确实需要本地转写且用户要求补装时，才用新的 `mode: setup` 面板执行 `check --install transcription`，传入任务目录和新的 `progress_id`。
+- 只有 `missing_for_transcription` 非空时，先不打开安装面板，仍可下载视频并获取源字幕。只有确实需要本地转写且用户要求补装时，才用新的 `mode: setup` 面板执行 `check --install transcription`，同样传入 `<cwd>/.video-summary-setup` 和新的 `progress_id`。
 - 两个列表都为空，说明环境齐全：**不要打开依赖检查与安装面板**，直接进入第 2 节。
 - 没有进度面板时，省略 `--progress-id`，补装时仍使用相应的 `--install`，从终端输出查看逐项进度。
 
-## 2. 打开进度面板并获取字幕
+## 2. 解析标题目录、打开进度面板并获取字幕
 
-环境就绪后，用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress`（`mode: video`），记录返回的 `progress_id`，再运行 `prepare`。面板会自行刷新，无需由 Agent 轮询进度工具。面板和本地终端必须能访问同一个任务目录。
+环境就绪后，先用 `resolve` 取得视频标题和交付目录名（只读取元数据，不下载视频）：
+
+```sh
+python3 -B "<skill>/scripts/video_summary.py" resolve -- "<视频链接>"
+```
+
+响应中的 `folder` 是交付目录名：视频标题取前 20 个字符，超过长度直接截断、末尾不加省略号，特殊字符替换为 `_`。默认把 `<cwd>/<folder>` 的绝对路径作为 `<job>`；这是任务目录，也是最终交付目录。用户指定输出位置时，直接用该位置作为 `<job>`，不再追加标题目录。
+
+用 `<job>` 作为 `job_dir` 调用 `open_video_summary_progress`（`mode: video`），记录返回的 `progress_id`，再运行 `prepare`。面板会自行刷新，无需由 Agent 轮询进度工具。面板和本地终端必须能访问同一个任务目录。
 
 ```sh
 python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progress-id "<progress_id>" -- "<视频链接>"
@@ -39,7 +47,7 @@ python3 -B "<skill>/scripts/video_summary.py" prepare --job-dir "<job>" --progre
 
 `prepare` 只显示「下载视频」「转写字幕」两个步骤，不再重复展示依赖检查面板。字幕准备完成后，面板自动显示「已完成」；后续内容总结由 Agent 在对话中继续。若准备失败，脚本会在对应步骤记录失败。若进度工具不可用，省略 `--progress-id` 继续执行。宿主无法显示面板时，在对话中提供进度更新。
 
-脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。交付目录以视频标题命名：取前 20 个字符，超过长度时直接截断、末尾不添加省略号，特殊字符替换为 `_`。新下载的视频保存为 `<job>/<标题目录>/video.<实际扩展名>`。字幕顺序为原语人工字幕、可用的原语自动字幕、本地 Whisper，输出为 `video.srt`。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
+脚本按 720p、1080p、其他可用清晰度的顺序选择视频，同档优先 MP4。下载的视频直接保存为 `<job>/video.<实际扩展名>`，字幕为 `<job>/video.srt`，截图放在 `<job>/images/`，脚本的临时状态与候选截图放在隐藏的 `<job>/.work/`。读取成功响应中的 `title`、`source_url`、`duration`、`video`、`captions`、`srt` 和 `result_dir`。如果链接是合集或未结束的直播，按报错说明所需链接。如果缺少模型或转写失败，保留任务目录。依赖补齐后，用同一条链接和同一任务目录重跑 `prepare`，已下载的视频可复用。每次重跑先打开新面板，使用新的 `progress_id`。
 
 ## 3. 用字幕定位要点，逐张核对截图
 

@@ -12,23 +12,22 @@ The product requirements are in [需求文档.md](需求文档.md) (Chinese) —
 
 Four cooperating pieces:
 
-1. **`skills/video-summary/scripts/video_summary.py` + `scripts/subtitles.py`** — the only code that touches `yt-dlp`, `ffmpeg`/`ffprobe`, and `whisper-cli`. Invoked as a CLI with subcommands (`check`, `prepare`, `frame`). The Agent never calls yt-dlp/ffmpeg directly — it shells out to this script and reads the JSON it prints on stdout.
+1. **`skills/video-summary/scripts/video_summary.py` + `scripts/subtitles.py`** — the only code that touches `yt-dlp`, `ffmpeg`/`ffprobe`, and `whisper-cli`. Invoked as a CLI with subcommands (`check`, `resolve`, `prepare`, `frame`). The Agent never calls yt-dlp/ffmpeg directly — it shells out to this script and reads the JSON it prints on stdout.
 2. **`mcp/`** — an optional local stdio MCP server implementing MCP Apps. `server.src.mjs` is the editable server source; `progress.mjs` and `progress.html` provide its live UI. `npm run build` produces the committed standalone `server.mjs` with all server dependencies and UI resources embedded. The panel polls `.work/progress-<id>/state.json` on disk — the same file the Python script writes to. The MCP server and the script communicate only through that JSON file, never directly. It lives at the plugin root (sibling of `skills/`); `.claude-plugin/plugin.json` declares it under `mcpServers` using `${CLAUDE_PLUGIN_ROOT}`. End users need Node.js ≥20 but do not need `npm ci` or `node_modules`. Rebuild the entrypoint after editing any server/UI source.
 3. **`SKILL.md`** — the orchestration logic lives here, not in code. It tells the Agent exactly which CLI commands to run, in which order, with which arguments, and how to interpret the JSON results (pick a point in time, call `frame`, view the PNG, decide pass/retry/give up). Changing workflow behavior often means editing `SKILL.md`'s prose, not just the Python.
 4. **Plugin manifests** — `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` configure the Claude Code plugin; `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and `.mcp.json` configure the Codex plugin. Both expose the same Skill and progress MCP server. Codex caches a snapshot of local plugins when installed.
 
 ### Job directory layout
 
-Every run operates on one `<job>` absolute directory (caller-chosen, typically `<cwd>/video-summary-<video-id>`):
+Every run operates on one `<job>` absolute directory, which is also the delivery directory. The Agent calls `resolve` first to get the title-derived `folder` name (first 20 title characters, special characters replaced by `_`, no trailing ellipsis), then uses `<cwd>/<folder>` as `<job>` (or a user-specified location directly). There is no extra `video-summary-<id>` wrapper directory:
 
 ```
-<job>/
-  <标题目录>/          result_dir — first 20 title characters, special characters replaced by _, no trailing ellipsis when truncated
-    video.<ext>
-    video.srt
-    images/            only screenshots actually used in 视频内容总结.md
-    视频内容总结.md
-  .work/               scratch state, kept across reruns for resumability
+<job>/               result_dir — the title directory itself
+  video.<ext>
+  video.srt
+  images/            only screenshots actually used in 视频内容总结.md
+  视频内容总结.md
+  .work/             scratch state, kept across reruns for resumability
     request.json       the URL this job dir is bound to (one job dir = one URL)
     source.json        yt-dlp --dump-single-json cache
     media.json          download_video() result (path, duration, width/height, audio_language)
@@ -36,6 +35,8 @@ Every run operates on one `<job>` absolute directory (caller-chosen, typically `
     frames/              candidate PNGs from `frame`, named frame-<captured_ms>.png
     progress-<id>/state.json   one Progress snapshot per progress_id
 ```
+
+Dependency installation has no video yet, so its panel uses the hidden scratch dir `<cwd>/.video-summary-setup` as `job_dir` instead.
 
 `prepare` is safe to rerun with the same URL/job-dir: it short-circuits on `ready.json` if the video file and SRT still check out, and otherwise resumes from whatever of `media.json`/`source.json` already exists. A `prepare.lock` file prevents two concurrent `prepare` runs on the same job dir.
 
@@ -60,6 +61,7 @@ Run the CLI directly:
 
 ```bash
 python3 -B skills/video-summary/scripts/video_summary.py check
+python3 -B skills/video-summary/scripts/video_summary.py resolve -- "<video url>"
 python3 -B skills/video-summary/scripts/video_summary.py prepare --job-dir "<absolute job dir>" -- "<video url>"
 python3 -B skills/video-summary/scripts/video_summary.py frame --job-dir "<absolute job dir>" --time '00:01:23.500'
 ```
