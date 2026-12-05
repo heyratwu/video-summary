@@ -1,0 +1,51 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "video-summary",
+  "version": "1.0.0",
+  "description": "给出一条 YouTube/Bilibili/yt-dlp 可解析的视频链接，自动下载视频、获取时间戳字幕（平台字幕或本地 Whisper 转写），挑选要点并核对截图，交付图文总结，并提供可选的实时进度面板。",
+  "author": {
+    "name": "Wu Hao"
+  },
+  "keywords": [
+    "mcp",
+    "skills",
+    "video",
+    "summary",
+    "youtube",
+    "bilibili",
+    "yt-dlp",
+    "whisper"
+  ],
+  "skills": "./skills",
+  "mcpServers": {
+    "video-summary-progress": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${CODEBUDDY_PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
+      "defer_loading": false,
+      "connection_origin": "environment"
+    }
+  },
+  "extensions": {
+    "ai.workbuddy": {
+      "display": {
+        "name": "视频总结",
+        "name_en": "Video Summary",
+        "name_zh": "视频总结",
+        "description": "给出一条 YouTube/Bilibili/yt-dlp 可解析的视频链接，自动下载视频、获取时间戳字幕，挑选要点并核对截图，交付图文总结，并提供可选的实时进度面板。",
+        "description_en": "Summarize a video with verified screenshots and timestamped subtitles, with an optional live progress panel.",
+        "description_zh": "给出一条 YouTube/Bilibili/yt-dlp 可解析的视频链接，自动下载视频、获取时间戳字幕，挑选要点并核对截图，交付图文总结，并提供可选的实时进度面板。",
+        "examples_en": [
+          "Summarize this video: https://www.bilibili.com/video/BV1PL1Lz7Enj/"
+        ],
+        "examples_zh": [
+          "总结一下这个视频：https://www.bilibili.com/video/BV1PL1Lz7Enj/"
+        ]
+      },
+      "schemaVersion": "1.0.0"
+    }
+  }
+}

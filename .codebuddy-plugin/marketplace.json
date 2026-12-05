@@ -1,0 +1,12 @@
+{
+  "description": "本地单插件市场：视频总结 Skill + 实时进度面板 MCP 服务。",
+  "name": "video-summary-marketplace",
+  "plugins": [
+    {
+      "description": "视频总结：下载视频、获取时间戳字幕、挑选要点并核对截图，交付带时间戳的图文总结，并提供实时进度面板。",
+      "name": "video-summary",
+      "source": ".",
+      "version": "1.0.0"
+    }
+  ]
+}
