@@ -6,7 +6,7 @@
     {
       "name": "video-summary",
       "source": "./",
-      "description": "视频总结：下载视频、获取时间戳字幕、挑选要点并核对截图，交付 summary.md + images/ + subtitles.srt。"
+      "description": "视频总结：下载视频、获取时间戳字幕、挑选要点并核对截图，交付 视频内容总结.md + images/ + video.srt。"
     }
   ]
 }

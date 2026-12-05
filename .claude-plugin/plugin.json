@@ -2,7 +2,7 @@
   "name": "video-summary",
   "displayName": "视频总结",
   "version": "1.0.0",
-  "description": "给出一条 YouTube/Bilibili/yt-dlp 可解析的视频链接，自动下载视频、获取时间戳字幕（平台字幕或本地 Whisper 转写），挑选要点并核对截图，交付 summary.md + images/ + subtitles.srt，并带一个可选的实时进度面板。",
+  "description": "给出一条 YouTube/Bilibili/yt-dlp 可解析的视频链接，自动下载视频、获取时间戳字幕（平台字幕或本地 Whisper 转写），挑选要点并核对截图，交付 视频内容总结.md + images/ + video.srt，并带一个可选的实时进度面板。",
   "author": { "name": "Wu Hao" },
   "keywords": ["video", "summary", "youtube", "bilibili", "yt-dlp", "whisper", "字幕", "视频总结"],
   "mcpServers": {
