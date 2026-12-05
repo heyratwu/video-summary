@@ -17,18 +17,6 @@
     "whisper"
   ],
   "skills": "./skills",
-  "mcpServers": {
-    "video-summary-progress": {
-      "type": "stdio",
-      "command": "node",
-      "args": [
-        "${CODEBUDDY_PLUGIN_ROOT}/mcp/server.mjs"
-      ],
-      "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
-      "defer_loading": false,
-      "connection_origin": "environment"
-    }
-  },
   "extensions": {
     "ai.workbuddy": {
       "display": {

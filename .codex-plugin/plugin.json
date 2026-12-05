@@ -6,7 +6,7 @@
     "name": "Wu Hao"
   },
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
+  "mcpServers": "./mcp/servers.shared.json",
   "interface": {
     "displayName": "视频总结",
     "shortDescription": "视频摘要、截图和字幕",

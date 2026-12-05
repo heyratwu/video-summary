@@ -1,9 +1,14 @@
 {
   "mcpServers": {
     "video-summary-progress": {
+      "type": "stdio",
       "command": "node",
-      "args": ["./mcp/server.mjs"],
-      "cwd": "."
+      "args": [
+        "${CODEBUDDY_PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
+      "defer_loading": false,
+      "connection_origin": "environment"
     }
   }
 }
